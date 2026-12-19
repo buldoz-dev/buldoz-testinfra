@@ -166,12 +166,12 @@ console sign-in anyway).
      *Create GitHub App*.
 2. On the App's page: note the **App ID**; at the bottom, *Private keys* →
    *Generate a private key*: a `.pem` file downloads.
-3. *Install App* (left menu) → *Install* next to buldoz-dev → **Only select
-   repositories**: `buldoz`, `buldoz-python`, `buldoz-aws` and `buldoz-testinfra` → *Install*. The page you land
+3. *Install App* (left menu) → *Install* next to buldoz-dev → **All repositories**
+   (Antoine, 12-19) → *Install*. The page you land
    on ends with `/installations/<number>`: that number is the **installation
    id**.
 
-   App permissions apply to every selected repository; each token the jobs
+   App permissions apply to every repository of the org; each token the jobs
    mint is narrowed further: contents read on all four for the checkout, statuses
    and issues on buldoz-aws and buldoz-testinfra only for the reports.
 4. Optional: [buldoz-aws → Labels → New label](https://github.com/buldoz-dev/buldoz-aws/labels)

@@ -75,22 +75,17 @@ the deploy refuses replacements).
 
    (the pre-push hook refuses commits of the pre-publication history).
 2. Protect `main` (Settings → Rules → Rulesets → New branch ruleset, target the
-   default branch): require a pull request with 1 approval, **you as required
-   reviewer** (*Require review from Code Owners*: `.github/CODEOWNERS` names
-   you for every path), the status check `test` of the CI workflow, block force
-   pushes and deletion. GitHub never lets an author approve their own pull
-   request: one opened from your account (Claude's included) needs either
-   another account's approval or you in the ruleset's bypass list, merging
-   with *bypass* yourself. Write access to this
+   default branch): require a pull request and the status check `test` of the
+   CI workflow, block force pushes and deletion. No required approval
+   (Antoine, 12-19): he is the org's only member and PRs are opened from his
+   account, which GitHub never lets approve its own PR; the gate is the rule
+   that no buldoz-testinfra PR merges without his explicit go. Write access to this
    `main` is now a root of trust: the deploy job runs `aws/deploy/deploy.py`
    from it with the unbounded deploy role (as buldoz-aws's `main` until now;
    buldoz-aws's `main` stays one too: its environment and pins run there).
-3. Check that the **buldoz-ci** App's installation covers the repository:
-   buldoz-dev → Settings → GitHub Apps → buldoz-ci → *Configure* →
-   *Repository access*. Read 12-19 it is **All repositories** (not the
-   *Only select repositories* of [README.md](README.md) § 3): the new
-   repository is covered from its creation, nothing to do. With *Only select
-   repositories*, add `buldoz-testinfra` → *Save*. Same installation id, same
+3. The **buldoz-ci** App is installed on **All repositories** (kept so,
+   Antoine, 12-19): the new repository is covered from its creation, nothing
+   to do. Same installation id, same
    key: the secret does not change. Without it, the checkout token request names a
    repository the installation does not cover, GitHub refuses it, and the
    deploy fails before reporting anything (red in CodeBuild only).
