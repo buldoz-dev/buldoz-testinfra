@@ -85,10 +85,13 @@ the deploy refuses replacements).
    `main` is now a root of trust: the deploy job runs `aws/deploy/deploy.py`
    from it with the unbounded deploy role (as buldoz-aws's `main` until now;
    buldoz-aws's `main` stays one too: its environment and pins run there).
-3. Add the repository to the **buldoz-ci** App's installation: buldoz-dev →
-   Settings → GitHub Apps → buldoz-ci → *Configure* → *Repository access* →
-   add `buldoz-testinfra` → *Save*. Same installation id, same key: the
-   secret does not change. Without it, the checkout token request names a
+3. Check that the **buldoz-ci** App's installation covers the repository:
+   buldoz-dev → Settings → GitHub Apps → buldoz-ci → *Configure* →
+   *Repository access*. Read 12-19 it is **All repositories** (not the
+   *Only select repositories* of [README.md](README.md) § 3): the new
+   repository is covered from its creation, nothing to do. With *Only select
+   repositories*, add `buldoz-testinfra` → *Save*. Same installation id, same
+   key: the secret does not change. Without it, the checkout token request names a
    repository the installation does not cover, GitHub refuses it, and the
    deploy fails before reporting anything (red in CodeBuild only).
 4. Nothing for CodeBuild: both projects stay `NO_SOURCE` and clone with the
