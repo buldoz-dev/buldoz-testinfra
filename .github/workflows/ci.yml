@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A new push to a pull request cancels its run still in progress.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uvx ruff check .
+      # shared/ and the cloud folders' unit tests (no cloud, no emulator: those that need
+      # Floci or aws-nuke skip themselves; aws/README.md § Checks runs them)
+      - run: uv run pytest -q
+      - run: uvx cfn-lint aws/bootstrap.cfn.yaml

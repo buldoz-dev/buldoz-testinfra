@@ -1,0 +1,37 @@
+[project]
+name = "buldoz-testinfra"
+version = "0"
+description = "Buldoz's real-cloud test infrastructure (not a package): shared/ + one folder per cloud"
+requires-python = ">=3.13"
+
+[tool.uv]
+package = false
+
+# What the unit tests need (CI). The jobs themselves run these scripts in the
+# provider repository's environment (aws: buldoz-aws, `uv run` from its checkout),
+# which has these and the engine, the provider and its registry bundle.
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pyyaml>=6",
+    "cryptography>=44",
+    "botocore>=1.35",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["shared", "buldoz", "buldoz_core", "buldoz_engine", "buldoz_store", "buldoz_provider",
+                     "buldoz_registry", "buldoz_aws", "adapter"]
+
+[tool.pytest.ini_options]
+testpaths = ["shared/tests", "aws/nightly/tests", "aws/deploy/tests"]
+addopts = "-ra"
+# the cloud folders' scripts are plain files, not packages (aws/README.md); shared/ is
+# imported from this repository's root
+pythonpath = [".", "aws", "aws/nightly", "aws/deploy"]
