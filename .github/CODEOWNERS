@@ -1,0 +1,4 @@
+# Write access to main is a root of trust (README.md § Trust): the deploy jobs
+# run it with their cloud's deploy identity. Every change needs the owner's review
+# (branch ruleset: require review from Code Owners).
+* @AntoineMontane

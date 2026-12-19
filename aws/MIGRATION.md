@@ -76,8 +76,12 @@ the deploy refuses replacements).
    (the pre-push hook refuses commits of the pre-publication history).
 2. Protect `main` (Settings → Rules → Rulesets → New branch ruleset, target the
    default branch): require a pull request with 1 approval, **you as required
-   reviewer** (code owners, or the reviewer rule), the status check `test` of
-   the CI workflow, block force pushes and deletion. Write access to this
+   reviewer** (*Require review from Code Owners*: `.github/CODEOWNERS` names
+   you for every path), the status check `test` of the CI workflow, block force
+   pushes and deletion. GitHub never lets an author approve their own pull
+   request: one opened from your account (Claude's included) needs either
+   another account's approval or you in the ruleset's bypass list, merging
+   with *bypass* yourself. Write access to this
    `main` is now a root of trust: the deploy job runs `aws/deploy/deploy.py`
    from it with the unbounded deploy role (as buldoz-aws's `main` until now;
    buldoz-aws's `main` stays one too: its environment and pins run there).
