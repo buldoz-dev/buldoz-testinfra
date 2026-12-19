@@ -1,4 +1,4 @@
-# The Buldoz stack test-infra (README.md, docs/plan/m4-real-aws.md), applied by
+# The Buldoz stack test-infra (README.md, buldoz-aws docs/plan/m4-real-aws.md), applied by
 # the bootstrap's deploy project (bootstrap.cfn.yaml), which sets:
 #   BULDOZ_STORE=s3://<state bucket>/test-infra?region=<region>   (output StoreUrl)
 #   BULDOZ_CONFIG_AWS__ACCOUNT, BULDOZ_CONFIG_AWS__REGION (the account's region), BULDOZ_CONFIG_BUILD_ARCH
@@ -6,14 +6,18 @@
 # No [store] here: without BULDOZ_STORE, deploy/deploy.py refuses to run (a local
 # SQLite store would plan the whole stack as new).
 
+# name and stack: unchanged since the move out of buldoz-aws (the stack and its store stay)
 [project]
 name = "buldoz-aws-test-infra"
 entry = "main.py"
 stack = "test-infra"
 
-# The bundle built into this repository's buldoz_aws package.
+# The bundle built into the buldoz_aws package of the buldoz-aws checkout next to
+# this repository (the deploy job clones both side by side; so does a local setup).
+# The lock pins it; the deploy plans without --locked, so a newer bundle of
+# buldoz-aws main is resolved there (11 § Pinning), not refused.
 [registries]
-aws = { path = "../packages/buldoz-aws/src/buldoz_aws/bundle" }
+aws = { path = "../../buldoz-aws/packages/buldoz-aws/src/buldoz_aws/bundle" }
 
 [providers]
 # pass_env: a `command` provider gets only what it is given (engine 13 § Provider

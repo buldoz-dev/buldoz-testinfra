@@ -1,20 +1,22 @@
-# Nightly real-AWS run of buldoz-aws (docs/plan/m4-real-aws.md).
+# Nightly real-AWS run of buldoz-aws (buldoz-aws docs/plan/m4-real-aws.md).
 #
-# Embedded in the CodeBuild project by test-infra/main.py (source NO_SOURCE):
-# the project has no checkout of its own. The job mints a one-hour GitHub App
-# installation token (key in Secrets Manager) with openssl, clones buldoz-aws
-# (PROVIDER_REF: the commit the deploy job just applied, else main), the
-# engine at the commit pinned in BULDOZ_REV and buldoz-python at the commit
-# that engine commit pins in BULDOZ_PYTHON_REV, runs the real-AWS
-# suite, sweeps what the tests left behind, runs the janitor (aws-nuke) on what
-# is still there, then report.py puts the result on GitHub (commit status +
-# failure-streak issue).
+# Embedded in the CodeBuild project by buldoz-testinfra aws/main.py (source
+# NO_SOURCE): the project has no checkout of its own. The job mints a one-hour
+# GitHub App installation token (key in Secrets Manager) with openssl, clones
+# buldoz-aws (PROVIDER_REF: the commit the deploy job just tested with, else
+# main), buldoz-testinfra (TESTINFRA_REF: the commit the deploy job just
+# applied, else main), the engine at the commit pinned in BULDOZ_REV and
+# buldoz-python at the commit that engine commit pins in BULDOZ_PYTHON_REV,
+# runs buldoz-aws's real-AWS suite, sweeps what the tests left behind, runs the
+# janitor (aws-nuke) on what is still there, then report.py puts the result on
+# GitHub (commit statuses on both commits + failure-streak issue in buldoz-aws).
+# The scripts of buldoz-testinfra run in buldoz-aws's environment (uv run there).
 #
 # Set by the project: BULDOZ_TEST_AWS_ACCOUNT, BULDOZ_TEST_AWS_REGION,
 # GITHUB_APP_SECRET (the secret's ARN), BULDOZ_TEST_ROLE_BOUNDARY (the ceiling,
 # boundary of every role the tests create), BULDOZ_NIGHTLY_TIMEOUT_MINUTES (the
-# project's timeout); by the deploy job's StartBuild: PROVIDER_REF. Credentials:
-# the project's role (buldoz-nightly-runner).
+# project's timeout); by the deploy job's StartBuild: PROVIDER_REF, TESTINFRA_REF.
+# Credentials: the project's role (buldoz-nightly-runner).
 #
 # report.py runs in post_build, which CodeBuild runs after a failed build phase
 # too, but not after a timed-out build (12-16: the sweep ran into the timeout,
@@ -38,10 +40,12 @@ env:
     BULDOZ_TEST_REAL_AWS: "1"
     PYTEST_ARGS: ""
     PROVIDER_REPO: buldoz-dev/buldoz-aws
+    TESTINFRA_REPO: buldoz-dev/buldoz-testinfra
     ENGINE_REPO: buldoz-dev/buldoz
     PYTHON_REPO: buldoz-dev/buldoz-python
     UV_VERSION: "0.9.5"
     WORK: /tmp/nightly
+    INFRA: /tmp/nightly/buldoz-testinfra/aws
 
 phases:
   install:
@@ -74,7 +78,7 @@ phases:
         rm -f "$key"
         # Checkout token: contents:read only (report.py mints its own, narrower still).
         token=$(curl -fsS -X POST -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
-                -d '{"repositories":["buldoz-aws","buldoz","buldoz-python"],"permissions":{"contents":"read"}}' \
+                -d "{\"repositories\":[\"${PROVIDER_REPO#*/}\",\"${TESTINFRA_REPO#*/}\",\"${ENGINE_REPO#*/}\",\"${PYTHON_REPO#*/}\"],\"permissions\":{\"contents\":\"read\"}}" \
                 "https://api.github.com/app/installations/$(jq -r .installation_id <<<"$app")/access_tokens" \
                 | jq -r .token)
         unset app jwt
@@ -97,6 +101,13 @@ phases:
         else
           git clone -q --depth 1 "https://github.com/$PROVIDER_REPO.git" buldoz-aws
         fi
+        if [ -n "${TESTINFRA_REF:-}" ]; then  # the commit the deploy job applied: its sweep, janitor, report
+          git init -q buldoz-testinfra
+          git -C buldoz-testinfra fetch -q --depth 1 "https://github.com/$TESTINFRA_REPO.git" "$TESTINFRA_REF"
+          git -C buldoz-testinfra checkout -q FETCH_HEAD
+        else
+          git clone -q --depth 1 "https://github.com/$TESTINFRA_REPO.git" buldoz-testinfra
+        fi
         rev=$(tr -d '[:space:]' < buldoz-aws/BULDOZ_REV)
         on_main "$ENGINE_REPO" "$rev"
         git init -q buldoz
@@ -114,10 +125,11 @@ phases:
         printf 'Authorization: Bearer %s\n' "$token" | curl -fsS -o /dev/null -X DELETE -H @- \
           https://api.github.com/installation/token || echo "checkout token not revoked (expires within the hour)"
         unset token
-        printf 'PROVIDER_SHA=%s\nENGINE_SHA=%s\n' "$(git -C buldoz-aws rev-parse HEAD)" "$rev" > env
+        printf 'PROVIDER_SHA=%s\nTESTINFRA_SHA=%s\nENGINE_SHA=%s\n' "$(git -C buldoz-aws rev-parse HEAD)" \
+          "$(git -C buldoz-testinfra rev-parse HEAD)" "$rev" > env
         cd buldoz-aws && uv sync --locked
         # this build's store id: every object its tests create carries it (sweep.py)
-        store=$(uv run python test-infra/nightly/sweep.py --store-id-for "$CODEBUILD_BUILD_ID")
+        store=$(uv run python "$INFRA/nightly/sweep.py" --store-id-for "$CODEBUILD_BUILD_ID")
         printf 'BULDOZ_TEST_STORE_ID=%s\n' "$store" >> "$WORK/env"
 
   build:
@@ -131,13 +143,13 @@ phases:
         uv run pytest conformance/aws -p no:cacheprovider -q -n 4 --dist loadgroup \
           --junitxml="$WORK/results.xml" ${PYTEST_ARGS:-}
         echo "TESTS_EXIT=$?" >> "$WORK/env"
-        uv run python test-infra/nightly/sweep.py --account "$BULDOZ_TEST_AWS_ACCOUNT" \
+        uv run python "$INFRA/nightly/sweep.py" --account "$BULDOZ_TEST_AWS_ACCOUNT" \
           --region "$BULDOZ_TEST_AWS_REGION" --bdz "$WORK/buldoz-aws/.venv/bin/bdz" \
           --out "$WORK/sweep.json"
         echo "SWEEP_EXIT=$?" >> "$WORK/env"
-        # Janitor (plan § Cleanup layers): aws-nuke, pinned and checksummed in test-infra/nightly/aws-nuke.toml,
+        # Janitor (plan § Cleanup layers): aws-nuke, pinned and checksummed in aws/nightly/aws-nuke.toml,
         # removes what the tests and the sweep left but the allowlist; stops 5 min before the timeout.
-        uv run python test-infra/nightly/janitor.py --account "$BULDOZ_TEST_AWS_ACCOUNT" \
+        uv run python "$INFRA/nightly/janitor.py" --account "$BULDOZ_TEST_AWS_ACCOUNT" \
           --region "$BULDOZ_TEST_AWS_REGION" --work "$WORK/janitor" --out "$WORK/janitor.json"
         echo "JANITOR_EXIT=$?" >> "$WORK/env"
 
@@ -147,7 +159,8 @@ phases:
         set +e -uo pipefail  # a red step must not stop the build: its exit is recorded
         source "$WORK/env"
         cd "$WORK/buldoz-aws"
-        uv run python test-infra/nightly/report.py --repo "$PROVIDER_REPO" --sha "$PROVIDER_SHA" \
+        uv run python "$INFRA/nightly/report.py" --repo "$PROVIDER_REPO" --sha "$PROVIDER_SHA" \
+          --testinfra-repo "$TESTINFRA_REPO" --testinfra-sha "$TESTINFRA_SHA" \
           --engine "$ENGINE_SHA" --junit "$WORK/results.xml" --sweep "$WORK/sweep.json" \
           --janitor "$WORK/janitor.json"
         report=$?

@@ -479,8 +479,10 @@ FLOCI = os.environ.get("BULDOZ_TEST_FLOCI_ENDPOINT", "")
 def test_sweep_destroys_a_left_over_stack_on_floci(tmp_path, monkeypatch):
     import botocore.session
 
-    # the engine's conformance helpers, from the sibling checkout (as conformance/conftest.py)
+    # the engine's conformance helpers and buldoz-aws's fixtures, from the sibling checkouts
+    # (run in buldoz-aws's environment: README § Checks)
     root = Path(__file__).resolve().parents[3]
+    provider = Path(os.environ.get("BULDOZ_AWS_REPO", root.parent / "buldoz-aws"))
     monkeypatch.syspath_prepend(str(Path(os.environ.get("BULDOZ_REPO", root.parent / "buldoz")) / "conformance"))
     import adapter
     from buldoz_aws.provider import BUNDLE
@@ -498,7 +500,7 @@ def test_sweep_destroys_a_left_over_stack_on_floci(tmp_path, monkeypatch):
     stack = f"net-{run_id}"
     store = str(tmp_path / "state.db")
     SQLiteStore.init(store, {"store_id": store_id}).close()
-    fixtures = Path(__file__).resolve().parents[3] / "conformance" / "fixtures" / "aws"
+    fixtures = provider / "conformance" / "fixtures" / "aws"
     shutil.copytree(fixtures, tmp_path / "program", ignore=shutil.ignore_patterns("__pycache__"))
     program = tmp_path / "program" / "network.py"  # the run writes a lock file next to it
     created = adapter.run(str(program), stack=stack, store_path=store,

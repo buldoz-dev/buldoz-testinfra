@@ -1,6 +1,11 @@
-"""The Buldoz stack test-infra (docs/plan/m4-real-aws.md): what changes with
-each new family of AWS types under test, applied every night by the bootstrap's
-deploy project (bootstrap.cfn.yaml, deploy/) before the run itself.
+"""The Buldoz stack test-infra (buldoz-aws docs/plan/m4-real-aws.md): what
+changes with each new family of AWS types under test, applied every night by
+the bootstrap's deploy project (bootstrap.cfn.yaml, deploy/) before the run
+itself.
+
+The resources' names and descriptions are unchanged since the move out of
+buldoz-aws (some still say ``test-infra/policies.py``): a managed policy's
+description cannot change in place, and the deploy refuses replacements.
 
     bootstrap (CloudFormation, by hand)        test-infra (this program, by the deploy job)
                                                schedule + its role (02:30) ─┐

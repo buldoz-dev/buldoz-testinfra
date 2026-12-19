@@ -1,4 +1,4 @@
-"""The runner's IAM document (test-infra/policies.py): shape and limits.
+"""The runner's IAM document (aws/policies.py): shape and limits.
 IAM itself is not emulated by Floci; the first real nights check the rest."""
 
 import json

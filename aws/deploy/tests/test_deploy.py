@@ -1,10 +1,11 @@
 """deploy.py with a fake bdz, a fake S3 listing and a fake GitHub API (no
 network). The real flow on Floci (CloudFormation bootstrap + bdz) is in
-docs/plan/m4-real-aws.md § Checks."""
+buldoz-aws docs/plan/m4-real-aws.md § Checks."""
 
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -15,8 +16,9 @@ import deploy
 import pytest
 import report
 
-REPO = "buldoz-dev/buldoz-aws"
-SHA, ENGINE = "c" * 40, "d" * 40
+REPO = "buldoz-dev/buldoz-testinfra"  # the deployed commit's: the deploy status
+AWS_REPO = "buldoz-dev/buldoz-aws"  # the provider's: nightly statuses, the streak issue
+SHA, ENGINE, PROVIDER = "c" * 40, "d" * 40, "a" * 40
 STORE = "s3://buldoz-bootstrap-state-123456789012/test-infra?region=eu-west-1"
 
 PLAN_HASH = "sha256:abababababababababababababababababababababababababababababababab"
@@ -134,18 +136,28 @@ def test_apply_failure_keeps_the_planned_actions():
 
 
 class FakeGitHub:
+    """Every repository's API; ``commit_statuses``: one list for every commit,
+    or ``{(repository, sha): list}``. ``repos``: the repository of each
+    status set, of each issue call."""
+
     def __init__(self, open_issue=None):
         self.statuses, self.issues, self.comments = [], [], []
         self.open_issue = open_issue
         self.commit_statuses = []
+        self.repos = {"statuses": [], "issues": []}
 
     def __call__(self, method, url, headers, body):
-        path = url.split(f"/repos/{REPO}", 1)[1]
+        repo, path = re.match(r".*/repos/([^/]+/[^/]+)(/.*)", url).groups()
         data = json.loads(body) if body else None
+        if path.startswith("/issues"):
+            self.repos["issues"].append(repo)
         if method == "POST" and path.startswith("/statuses/"):
             self.statuses.append({"sha": path.rsplit("/", 1)[1], **data})
+            self.repos["statuses"].append(repo)
             return 201, data
         if method == "GET" and path.startswith("/commits/"):
+            if isinstance(self.commit_statuses, dict):
+                return 200, self.commit_statuses.get((repo, path.split("/")[2]), [])
             return 200, self.commit_statuses
         if method == "GET" and path.startswith("/issues"):
             return 200, [self.open_issue] if self.open_issue else []
@@ -160,7 +172,8 @@ class FakeGitHub:
 
 def publish(gh, outcome):
     return deploy.publish(report.GitHub("t", REPO, transport=gh), sha=SHA, engine=ENGINE,
-                          url="https://console.aws/build/9", outcome=outcome)
+                          url="https://console.aws/build/9", outcome=outcome, provider=PROVIDER,
+                          issues=report.GitHub("t", AWS_REPO, transport=gh))
 
 
 def test_success_sets_the_deploy_status_and_leaves_the_streak_to_the_night():
@@ -168,6 +181,7 @@ def test_success_sets_the_deploy_status_and_leaves_the_streak_to_the_night():
     assert publish(gh, {"ok": True, "summary": "applied: 1 update"}) == {"action": "none"}
     assert gh.statuses == [{"sha": SHA, "state": "success", "context": "deploy-test-infra",
                             "description": "test-infra applied: 1 update", "target_url": "https://console.aws/build/9"}]
+    assert gh.repos["statuses"] == [REPO]  # on the deployed buldoz-testinfra commit
     assert gh.comments == [] and gh.issues == []
 
 
@@ -180,6 +194,8 @@ def test_failure_opens_or_feeds_the_one_streak_issue():
     assert "failed at apply" in gh.statuses[0]["description"]
     (issue,) = gh.issues
     assert issue["title"] == report.TITLE and issue["labels"] == ["nightly-aws"]
+    assert set(gh.repos["issues"]) == {AWS_REPO} and gh.repos["statuses"] == [REPO]  # the night's one streak
+    assert f"buldoz-testinfra `{SHA[:12]}` and buldoz-aws `{PROVIDER[:12]}`" in issue["body"]
     assert "failed at **apply**" in issue["body"] and "nightly run was not started" in issue["body"]
     assert "`update runner-policy`" in issue["body"] and "AccessDenied" in issue["body"]
 
@@ -196,10 +212,12 @@ def test_the_nightly_starts_on_the_deployed_commit():
 
     codebuild = FakeCodeBuild()
     # the build's own timeout in the log: 45 so far whatever the project said
-    assert deploy.start_nightly(codebuild, "buldoz-nightly-aws", SHA) == "buldoz-nightly-aws:12 (timeout 45 min)"
+    assert deploy.start_nightly(codebuild, "buldoz-nightly-aws", PROVIDER, SHA) == \
+        "buldoz-nightly-aws:12 (timeout 45 min)"
     assert codebuild.kwargs == {"projectName": "buldoz-nightly-aws", "timeoutInMinutesOverride": 90,
                                 "environmentVariablesOverride": [
-                                    {"name": "PROVIDER_REF", "value": SHA, "type": "PLAINTEXT"}]}
+                                    {"name": "PROVIDER_REF", "value": PROVIDER, "type": "PLAINTEXT"},
+                                    {"name": "TESTINFRA_REF", "value": SHA, "type": "PLAINTEXT"}]}
 
 
 NOW = datetime(2026, 12, 16, 3, 0, tzinfo=UTC)
@@ -229,6 +247,26 @@ def test_the_nightly_is_skipped_only_on_a_recent_green_commit(statuses, skipped)
         assert reason.startswith("nightly skipped: already green")
 
 
+@pytest.mark.parametrize("aws_days,infra_days,skipped", [
+    (1, 2, True),        # both commits green this week: nothing moved
+    (1, None, False),    # a new buldoz-testinfra commit (sweep, janitor, policies): test it
+    (None, 1, False),    # a new buldoz-aws commit
+    (1, 7, False),       # the weekly rerun counts from the older
+])
+def test_the_nightly_is_skipped_only_when_both_commits_are_green(aws_days, infra_days, skipped):
+    """Since the move out of buldoz-aws: a night runs buldoz-aws's tests with
+    buldoz-testinfra's sweep, janitor and runner policy; a change on either
+    side is a reason to run it."""
+    gh = FakeGitHub()
+    gh.commit_statuses = {(r, sha): [_status("nightly-aws", "success", days)] for r, sha, days in
+                          [(AWS_REPO, PROVIDER, aws_days), (REPO, SHA, infra_days)] if days is not None}
+    reason = deploy.nightly_skip(report.GitHub("t", AWS_REPO, transport=gh), PROVIDER, now=NOW,
+                                 also=[(report.GitHub("t", REPO, transport=gh), SHA)])
+    assert (reason is not None) == skipped
+    if skipped:
+        assert reason == "nightly skipped: already green 2d ago"  # the older of the two
+
+
 def _main(monkeypatch, gh, *, force=False, codebuild=None):
     started = []
     monkeypatch.setenv("BULDOZ_STORE", "s3://bucket/test-infra?region=eu-north-1")
@@ -240,8 +278,8 @@ def _main(monkeypatch, gh, *, force=False, codebuild=None):
     monkeypatch.setattr(report, "installation_token", lambda *_, **__: "t")
     real = report.GitHub
     monkeypatch.setattr(report, "GitHub", lambda token, repo: real(token, repo, transport=gh))
-    monkeypatch.setattr(deploy, "start_nightly", lambda *_: started.append(1) or "buldoz-nightly-aws:1")
-    code = deploy.main(["--sha", SHA, "--engine", ENGINE, "--secret-id", "s"])
+    monkeypatch.setattr(deploy, "start_nightly", lambda *args: started.append(args[2:]) or "buldoz-nightly-aws:1")
+    code = deploy.main(["--sha", SHA, "--provider", PROVIDER, "--engine", ENGINE, "--secret-id", "s"])
     return code, started
 
 
@@ -260,13 +298,13 @@ def test_force_runs_the_nightly_on_a_green_commit(monkeypatch):
     gh.commit_statuses = [{"context": "nightly-aws", "state": "success",
                            "created_at": datetime.now(UTC).isoformat()}]
     code, started = _main(monkeypatch, gh, force=True)
-    assert code == 0 and started == [1]
+    assert code == 0 and started == [(PROVIDER, SHA)]
     assert "skipped" not in gh.statuses[0]["description"]
 
 
 def test_a_new_commit_runs_the_nightly(monkeypatch):
     code, started = _main(monkeypatch, FakeGitHub())
-    assert code == 0 and started == [1]
+    assert code == 0 and started == [(PROVIDER, SHA)]  # on the commits just deployed
 
 
 class Builds:
@@ -294,13 +332,31 @@ def test_no_nightly_starts_while_one_runs(monkeypatch, capsys):
 def test_a_local_store_is_refused(monkeypatch, capsys):
     monkeypatch.setenv("BULDOZ_STORE", "sqlite:.buldoz/state.db")
     with pytest.raises(SystemExit):
-        deploy.main(["--sha", SHA, "--engine", ENGINE, "--no-report"])
+        deploy.main(["--sha", SHA, "--provider", PROVIDER, "--engine", ENGINE, "--no-report"])
     assert "BULDOZ_STORE must be the bootstrap's S3 store" in capsys.readouterr().err
 
 
-def test_the_nightly_buildspec_checks_out_the_deployed_commit():
+def test_the_nightly_buildspec_checks_out_the_deployed_commits():
     spec = (Path(deploy.ROOT) / "nightly" / "buildspec.yml").read_text("utf-8")
     assert 'fetch -q --depth 1 "https://github.com/$PROVIDER_REPO.git" "$PROVIDER_REF"' in spec
+    assert 'fetch -q --depth 1 "https://github.com/$TESTINFRA_REPO.git" "$TESTINFRA_REF"' in spec
+    # the tests are buldoz-aws's; the sweep, janitor and report this repository's, at that commit
+    assert "uv run pytest conformance/aws" in spec
+    for script in ("sweep.py", "janitor.py", "report.py"):
+        assert f'uv run python "$INFRA/nightly/{script}"' in spec
+        assert (Path(deploy.ROOT) / "nightly" / script).is_file()
+    assert '--testinfra-sha "$TESTINFRA_SHA"' in spec
+
+
+def test_the_deploy_runs_this_repository_in_buldoz_aws_environment():
+    """The deploy buildspec clones both main branches side by side, as
+    buldoz.toml's registry path expects, and runs deploy.py from buldoz-aws."""
+    spec = (Path(deploy.ROOT) / "deploy" / "buildspec.yml").read_text("utf-8")
+    assert 'git clone -q --depth 1 "https://github.com/$TESTINFRA_REPO.git" buldoz-testinfra' in spec
+    assert 'git clone -q --depth 1 "https://github.com/$PROVIDER_REPO.git" buldoz-aws' in spec
+    assert 'uv run python "$WORK/buldoz-testinfra/aws/deploy/deploy.py" --sha "$TESTINFRA_SHA"' in spec
+    toml = (Path(deploy.ROOT) / "buldoz.toml").read_text("utf-8")
+    assert 'path = "../../buldoz-aws/packages/buldoz-aws/src/buldoz_aws/bundle"' in toml
 
 
 @pytest.mark.skipif(not (shutil.which("jq") and shutil.which("openssl")), reason="jq or openssl missing")

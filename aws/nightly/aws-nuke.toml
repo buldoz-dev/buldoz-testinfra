@@ -1,5 +1,5 @@
 # aws-nuke (github.com/ekristen/aws-nuke, MIT), the nightly janitor's engine
-# (janitor.py, docs/plan/m4-real-aws.md § Cleanup layers). janitor.py downloads
+# (janitor.py, buldoz-aws docs/plan/m4-real-aws.md § Cleanup layers). janitor.py downloads
 # the release archive of the build machine's architecture and refuses it unless
 # its SHA-256 is the one below.
 #

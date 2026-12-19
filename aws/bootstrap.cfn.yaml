@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  buldoz-aws test account bootstrap (test-infra/README.md): state bucket, ceiling
-  (permissions boundary), deploy role + CodeBuild project, GitHub App secret
+  Buldoz AWS test account bootstrap (buldoz-testinfra aws/README.md): state bucket,
+  ceiling (permissions boundary), deploy role + CodeBuild project, GitHub App secret
   (empty). Deployed by hand, rarely; everything
   else is the Buldoz stack test-infra, applied by the deploy project.
 
@@ -9,20 +9,30 @@ Description: >-
 # denies below can name them all with one prefix; what the deploy project creates
 # (the Buldoz stack test-infra) starts with "buldoz-nightly", IAM under /buldoz-test/.
 # No account id or address in this file: parameters and pseudo parameters.
+# ASCII only: the template CloudFormation stores turned other characters into "?".
+# Names and the ceiling's description never change in an update (aws/MIGRATION.md):
+# a change would replace the resource (a named one cannot be replaced at all).
 
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: {default: GitHub}
-        Parameters: [GitHubOwner, ProviderRepo, EngineRepo, PythonRepo]
+        Parameters: [GitHubOwner, TestInfraRepo, ProviderRepo, EngineRepo, PythonRepo]
 
 Parameters:
   GitHubOwner:
     Type: String
     Default: buldoz-dev
+  TestInfraRepo:
+    Type: String
+    Default: buldoz-testinfra
+    Description: >-
+      This repository: the test-infra stack (aws/) and the deploy script the deploy job runs, from main.
   ProviderRepo:
     Type: String
     Default: buldoz-aws
+    Description: >-
+      The provider: the deploy runs in its environment (main) and pins the engine through its BULDOZ_REV.
   EngineRepo:
     Type: String
     Default: buldoz
@@ -133,7 +143,7 @@ Resources:
               StringNotEquals:
                 iam:PermissionsBoundary: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/buldoz-bootstrap-ceiling
           # Self-propagating: a bounded role creates bounded roles only, so no role
-          # it creates (and gives policies, trusts, assumes…) can escape this ceiling.
+          # it creates (and gives policies, trusts, assumes...) can escape this ceiling.
           - Sid: EveryNewRoleBounded
             Effect: Deny
             Action: iam:CreateRole
@@ -182,7 +192,7 @@ Resources:
             Condition:
               ArnNotEquals:
                 aws:PrincipalArn: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/buldoz-test/buldoz-nightly-scheduler
-          # Hands off test-infra (the Buldoz stack main.py: its roles and policies under
+          # Hands off test-infra (the Buldoz stack aws/main.py: its roles and policies under
           # the tests' own path, the nightly project, its log group, the deploy schedule):
           # only the deploy role, which this ceiling does not bound, changes it. Without
           # this, a role the tests create (bounded, any policy) could re-trust, assume or
@@ -223,7 +233,7 @@ Resources:
                   - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/buldoz-bootstrap-*
           # No resource policy that opens an object to another account, where IAM can
           # tell (a key or queue policy given at create time cannot be: the janitor
-          # deletes those objects every night; README § External access).
+          # deletes those objects every night; README "External access").
           - Sid: NoSharing
             Effect: Deny
             Action: [s3:PutBucketPolicy, s3:PutBucketAcl, s3:PutObjectAcl, kms:PutKeyPolicy,
@@ -349,7 +359,7 @@ Resources:
                 Resource: "*"
               # The bootstrap is used, never changed: itself, the ceiling, the deploy
               # project, the bucket and its policy, the secret and its policy, the budget
-              # (created by hand in the console: README § 2b).
+              # (created by hand in the console: README section 2b).
               - Sid: HandsOffTheBootstrap
                 Effect: Deny
                 NotAction: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket,
@@ -391,6 +401,7 @@ Resources:
         Image: !FindInMap [Build, !Ref BuildArch, Image]
         EnvironmentVariables:
           - {Name: GITHUB_APP_SECRET, Value: !Ref GitHubAppSecret}
+          - {Name: TESTINFRA_REPO, Value: !Sub "${GitHubOwner}/${TestInfraRepo}"}
           - {Name: PROVIDER_REPO, Value: !Sub "${GitHubOwner}/${ProviderRepo}"}
           - {Name: ENGINE_REPO, Value: !Sub "${GitHubOwner}/${EngineRepo}"}
           - {Name: PYTHON_REPO, Value: !Sub "${GitHubOwner}/${PythonRepo}"}
@@ -402,15 +413,17 @@ Resources:
           - {Name: BULDOZ_CONFIG_GITHUB_APP_SECRET_ARN, Value: !Ref GitHubAppSecret}
       Source:
         Type: NO_SOURCE
-        # test-infra/deploy/buildspec.yml, verbatim (test-infra/deploy/tests/test_bootstrap.py)
+        # aws/deploy/buildspec.yml, verbatim (aws/deploy/tests/test_bootstrap.py)
         BuildSpec: |
-          # Deploy job of test-infra (docs/plan/m4-real-aws.md § Deploy), embedded in
-          # bootstrap.cfn.yaml (project buldoz-bootstrap-deploy, role buldoz-bootstrap-deploy):
-          # a test keeps the two identical, and changing this file takes a stack update.
-          # Token and checkout only: the deploy itself is test-infra/deploy/deploy.py on
-          # the checked-out commit (plan → guard → apply → GitHub → start the nightly).
-          # Set by the project: GITHUB_APP_SECRET, PROVIDER_REPO, ENGINE_REPO, PYTHON_REPO, BULDOZ_STORE,
-          # BULDOZ_CONFIG_* (account, region, ceiling, secret), NIGHTLY_PROJECT.
+          # Deploy job of test-infra (buldoz-testinfra aws/README.md, buldoz-aws docs/plan/m4-real-aws.md
+          # "Deploy"), embedded in bootstrap.cfn.yaml (project buldoz-bootstrap-deploy, role
+          # buldoz-bootstrap-deploy): a test keeps the two identical, and changing this file takes a
+          # stack update. ASCII only (the stored template turns other characters into "?").
+          # Token and checkout only: the deploy itself is aws/deploy/deploy.py of buldoz-testinfra main
+          # (plan, guard, apply, GitHub, start the nightly), run in the environment of buldoz-aws main,
+          # whose registry bundle the stack uses (aws/buldoz.toml: ../../buldoz-aws, a sibling checkout).
+          # Set by the project: GITHUB_APP_SECRET, TESTINFRA_REPO, PROVIDER_REPO, ENGINE_REPO, PYTHON_REPO,
+          # BULDOZ_STORE, BULDOZ_CONFIG_* (account, region, build arch, ceiling, secret).
           version: 0.2
 
           env:
@@ -449,7 +462,7 @@ Resources:
                   rm -f "$key"
                   # Checkout token: contents:read only (deploy.py mints its own for the report).
                   token=$(curl -fsS -X POST -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
-                          -d "{\"repositories\":[\"${PROVIDER_REPO#*/}\",\"${ENGINE_REPO#*/}\",\"${PYTHON_REPO#*/}\"],\"permissions\":{\"contents\":\"read\"}}" \
+                          -d "{\"repositories\":[\"${TESTINFRA_REPO#*/}\",\"${PROVIDER_REPO#*/}\",\"${ENGINE_REPO#*/}\",\"${PYTHON_REPO#*/}\"],\"permissions\":{\"contents\":\"read\"}}" \
                           "https://api.github.com/app/installations/$(jq -r .installation_id <<<"$app")/access_tokens" \
                           | jq -r .token)
                   unset app jwt
@@ -465,6 +478,9 @@ Resources:
                              "https://api.github.com/repos/$1/compare/$2...main" | jq -r .status)
                     [[ "$status" == ahead || "$status" == identical ]] || { echo "$1: $2 is not on main ($status)" >&2; return 1; }
                   }
+                  # the stack and the deploy script (this repository), main
+                  git clone -q --depth 1 "https://github.com/$TESTINFRA_REPO.git" buldoz-testinfra
+                  # the provider (its environment, the registry bundle), main, and the commits it pins
                   git clone -q --depth 1 "https://github.com/$PROVIDER_REPO.git" buldoz-aws
                   rev=$(tr -d '[:space:]' < buldoz-aws/BULDOZ_REV)
                   on_main "$ENGINE_REPO" "$rev"
@@ -483,7 +499,8 @@ Resources:
                   printf 'Authorization: Bearer %s\n' "$token" | curl -fsS -o /dev/null -X DELETE -H @- \
                     https://api.github.com/installation/token || echo "checkout token not revoked (expires within the hour)"
                   unset token
-                  printf 'PROVIDER_SHA=%s\nENGINE_SHA=%s\n' "$(git -C buldoz-aws rev-parse HEAD)" "$rev" > env
+                  printf 'TESTINFRA_SHA=%s\nPROVIDER_SHA=%s\nENGINE_SHA=%s\n' "$(git -C buldoz-testinfra rev-parse HEAD)" \
+                    "$(git -C buldoz-aws rev-parse HEAD)" "$rev" > env
                   cd buldoz-aws && uv sync --locked
 
             build:
@@ -492,8 +509,8 @@ Resources:
                   set -euo pipefail
                   source "$WORK/env"
                   cd "$WORK/buldoz-aws"
-                  uv run python test-infra/deploy/deploy.py --sha "$PROVIDER_SHA" --engine "$ENGINE_SHA" \
-                    --bdz "$WORK/buldoz-aws/.venv/bin/bdz"
+                  uv run python "$WORK/buldoz-testinfra/aws/deploy/deploy.py" --sha "$TESTINFRA_SHA" \
+                    --provider "$PROVIDER_SHA" --engine "$ENGINE_SHA" --bdz "$WORK/buldoz-aws/.venv/bin/bdz"
 
   # ---- GitHub App key. Neither SecretString nor GenerateSecretString: the secret
   # is created empty and CloudFormation never holds, writes or overwrites the value
@@ -506,7 +523,7 @@ Resources:
 
   # ---- Read-only access for the owner's tools: root signs in with `aws login`
   # (AWS CLI >= 2.32) only to obtain a session, and the tools work through this
-  # role (profile role_arn + source_profile, README § 2c), so they can read logs,
+  # role (profile role_arn + source_profile, README section 2c), so they can read logs,
   # state and leftovers but change nothing. Trust: principals of this account; the
   # ceiling and the deploy role both deny every action on role/buldoz-bootstrap-*,
   # so in practice only root assumes it.
@@ -547,7 +564,7 @@ Outputs:
   DeployProject:
     Value: !Ref DeployProject
   ReaderRoleArn:
-    Description: Read-only role for the owner's tools (README § 2c)
+    Description: Read-only role for the owner's tools (README section 2c)
     Value: !GetAtt ReaderRole.Arn
   GitHubAppSecretArn:
     Value: !Ref GitHubAppSecret

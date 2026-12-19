@@ -1,4 +1,4 @@
-"""IAM documents of the Buldoz stack test-infra (docs/plan/m4-real-aws.md
+"""IAM documents of the Buldoz stack test-infra (buldoz-aws docs/plan/m4-real-aws.md
 § Security), as plain functions so they are unit-tested without a synth. The
 bootstrap's documents (ceiling, deploy role) are in bootstrap.cfn.yaml.
 
@@ -49,7 +49,7 @@ NIGHTLY_PROJECT = f"{INFRA}-aws"
 # report.py. sweep.py spends what is left but a reserve for the report
 # (BULDOZ_NIGHTLY_TIMEOUT_MINUTES, main.py). Also the deploy's StartBuild
 # override (deploy.py start_nightly): every build so far ran with 45 although
-# the project said 60, then 90 (docs/plan/m4-real-aws.md § third night).
+# the project said 60, then 90 (buldoz-aws docs/plan/m4-real-aws.md § third night).
 NIGHTLY_TIMEOUT_MINUTES = 90
 SCHEDULER_ROLE = f"{INFRA}-scheduler"  # the bootstrap's ceiling lets only this role start the deploy
 RUNNER_ROLE = f"{INFRA}-runner"  # the nightly project's role; its two managed policies:

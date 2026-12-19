@@ -100,8 +100,47 @@ def test_the_ceiling_keeps_the_account_public_access_block(template):
 def test_the_deploy_buildspec_is_the_file_verbatim(template):
     embedded = template["Resources"]["DeployProject"]["Properties"]["Source"]["BuildSpec"]
     assert embedded == (INFRA / "deploy" / "buildspec.yml").read_text("utf-8"), (
-        "bootstrap.cfn.yaml embeds test-infra/deploy/buildspec.yml: copy the file into the BuildSpec block "
+        "bootstrap.cfn.yaml embeds aws/deploy/buildspec.yml: copy the file into the BuildSpec block "
         "(indented 10 spaces), then update the stack")
+
+
+def test_the_template_is_ascii():
+    """The template stored by CloudFormation for the stack of 12-18 has "?"
+    where the file had "§" or "→" (read back with get-template): ASCII only,
+    so the embedded buildspec and what CloudFormation compares stay the file."""
+    assert TEMPLATE.read_text("utf-8").isascii()
+    assert (INFRA / "deploy" / "buildspec.yml").read_text("utf-8").isascii()
+
+
+def test_the_deploy_checks_out_this_repository_and_the_provider(template):
+    """Since the move to buldoz-testinfra: the deploy project clones this
+    repository (the stack, deploy.py) and the provider (its environment,
+    BULDOZ_REV); the names come from parameters, defaults buldoz-dev's."""
+    params = template["Parameters"]
+    assert params["TestInfraRepo"]["Default"] == "buldoz-testinfra"
+    assert params["ProviderRepo"]["Default"] == "buldoz-aws"
+    env = {v["Name"]: v["Value"] for v in
+           template["Resources"]["DeployProject"]["Properties"]["Environment"]["EnvironmentVariables"]}
+    assert sub(env["TESTINFRA_REPO"]) == "${GitHubOwner}/${TestInfraRepo}"
+    assert sub(env["PROVIDER_REPO"]) == "${GitHubOwner}/${ProviderRepo}"
+    (group,) = template["Metadata"]["AWS::CloudFormation::Interface"]["ParameterGroups"]
+    assert "TestInfraRepo" in group["Parameters"]
+
+
+def test_names_that_would_replace_a_resource_are_unchanged(template):
+    """The move is an in-place update (aws/MIGRATION.md): names, and the
+    ceiling's description (``Description`` of a managed policy is create-only:
+    a change replaces it, and a named one cannot be replaced)."""
+    resources = template["Resources"]
+    assert resources["StateBucket"]["Properties"]["BucketName"] == {"Fn::Sub": "buldoz-bootstrap-state-${AWS::AccountId}"}
+    assert resources["Ceiling"]["Properties"]["ManagedPolicyName"] == CEILING_NAME
+    assert resources["Ceiling"]["Properties"]["Description"] == \
+        "Permissions boundary of the roles test-infra creates (test-infra/bootstrap.cfn.yaml)"
+    assert resources["DeployRole"]["Properties"]["RoleName"] == "buldoz-bootstrap-deploy"
+    assert resources["DeployProject"]["Properties"]["Name"] == "buldoz-bootstrap-deploy"
+    assert resources["DeployLogs"]["Properties"]["LogGroupName"] == "/buldoz/buldoz-bootstrap-deploy"
+    assert resources["GitHubAppSecret"]["Properties"]["Name"] == "buldoz-bootstrap/github-app"
+    assert resources["ReaderRole"]["Properties"]["RoleName"] == "buldoz-bootstrap-reader"
 
 
 def test_state_bucket(template):
