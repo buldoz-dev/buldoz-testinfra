@@ -1,15 +1,23 @@
-# Test infrastructure
+# AWS test infrastructure
 
-The nightly run of `conformance/aws` on real AWS, in the standalone test
-account. Design, trust chain, costs:
-[docs/plan/m4-real-aws.md](../docs/plan/m4-real-aws.md).
+The nightly run of buldoz-aws's `conformance/aws` on real AWS, in the
+standalone test account. Design, trust chain, costs, the findings of each
+night: buldoz-aws [docs/plan/m4-real-aws.md](https://github.com/buldoz-dev/buldoz-aws/blob/main/docs/plan/m4-real-aws.md).
+
+Moved here from `buldoz-aws/test-infra/` on 12-19 (history kept); the move
+itself, for the account owner: [MIGRATION.md](MIGRATION.md). The suite stays in
+buldoz-aws: each night checks out **both** repositories, runs the tests from
+buldoz-aws and the sweep, janitor and report from here, all in buldoz-aws's
+environment (`uv run` from its checkout). What is not AWS-specific (GitHub
+App reporting, verdict, skip-if-unchanged, deploy runner, nuke wrapper, owner
+sweep) is in [`../shared`](../shared).
 
 Two layers:
 
 | Path | What | Changed by |
 |---|---|---|
 | `bootstrap.cfn.yaml` | CloudFormation stack `buldoz-bootstrap`: state bucket, **ceiling** (permissions boundary), read-only role `buldoz-bootstrap-reader`, deploy role + CodeBuild project `buldoz-bootstrap-deploy` + its log group, the GitHub App secret (empty), the budget: only what the automation must not change itself | the account owner, by hand, rarely |
-| `main.py`, `policies.py`, `buldoz.toml` | Buldoz stack `test-infra`: runner role (bounded by the ceiling) + policy, CodeBuild project `buldoz-nightly-aws` + log group, the nightly schedule `buldoz-nightly-deploy` + its role (the only one the ceiling lets start the deploy) | a merge to `main`; applied every night by the deploy job |
+| `main.py`, `policies.py`, `buldoz.toml` | Buldoz stack `test-infra`: runner role (bounded by the ceiling) + policy, CodeBuild project `buldoz-nightly-aws` + log group, the nightly schedule `buldoz-nightly-deploy` + its role (the only one the ceiling lets start the deploy); the registry bundle is buldoz-aws's (`buldoz.toml`: `../../buldoz-aws`, a sibling checkout) | a merge to `main`; applied every night by the deploy job |
 | `deploy/buildspec.yml` | the deploy job: token → checkout → `deploy.py` (embedded in the template: a test keeps them equal) | with the template |
 | `deploy/deploy.py` | init the store (first run) → plan → refuse deletes/replaces → apply → GitHub status → start the nightly | a merge to `main` |
 | `nightly/buildspec.yml` | the nightly job: token → checkout → tests → sweep → janitor → report | a merge to `main` |
@@ -18,11 +26,12 @@ Two layers:
 
 Every night: the schedule `buldoz-nightly-deploy` (02:30 Europe/Paris, set
 in `buldoz.toml` as `schedule` / `schedule_timezone`) starts
-`buldoz-bootstrap-deploy`, which applies `test-infra` from `main` and, if that
-worked, starts `buldoz-nightly-aws` on the same commit, unless that commit
-already has a green `nightly-aws` status less than 7 days old (nothing moved on
-`main`: the night only re-applies `test-infra`, and the deploy status says
-`nightly skipped: already green …`). The schedule belongs
+`buldoz-bootstrap-deploy`, which applies `test-infra` from this repository's
+`main` (in the environment of buldoz-aws `main`) and, if that worked, starts
+`buldoz-nightly-aws` on the same two commits (`PROVIDER_REF`, `TESTINFRA_REF`),
+unless both already have a green `nightly-aws` status less than 7 days old
+(nothing moved on either `main`: the night only re-applies `test-infra`, and
+the deploy status says `nightly skipped: already green …`). The schedule belongs
 to `test-infra`, so the very first deploy is started by hand (§ 5).
 
 The owner signs in as **root** (no SSO, no IAM user), so everything below is
@@ -51,16 +60,17 @@ region selector in the top bar (IAM and Budgets are global).
 
 ## 2. Create the bootstrap stack (once; updates the same way)
 
-From your local buldoz-aws checkout (the template is never published):
+From your local buldoz-testinfra checkout:
 
 1. Open [CloudFormation → Create stack (eu-north-1)](https://eu-north-1.console.aws.amazon.com/cloudformation/home?region=eu-north-1#/stacks/create).
 2. *Prepare template*: **Choose an existing template**; *Template source*:
-   **Upload a template file** → *Choose file* → `test-infra/bootstrap.cfn.yaml`
+   **Upload a template file** → *Choose file* → `aws/bootstrap.cfn.yaml`
    → *Next*. (The console keeps the uploaded file in a private
    `cf-templates-…` bucket it creates.)
 3. *Specify stack details*: stack name **`buldoz-bootstrap`**. Parameters:
-   - *GitHubOwner* `buldoz-dev`, *ProviderRepo* `buldoz-aws`, *EngineRepo*
-     `buldoz`: keep;
+   - *GitHubOwner* `buldoz-dev`, *TestInfraRepo* `buldoz-testinfra`,
+     *ProviderRepo* `buldoz-aws`, *EngineRepo* `buldoz`, *PythonRepo*
+     `buldoz-python`: keep;
    - *BuildArch*: `arm` in eu-north-1 ($0.00365 a build minute there, x86
      $0.005); `x86` exists in every region.
 
@@ -80,7 +90,8 @@ If termination protection was not set at creation:
 → select `buldoz-bootstrap` → *Stack actions* → *Edit termination
 protection* → *Activate*.
 
-**Updating** (a new template version): same list → select `buldoz-bootstrap`
+**Updating** (a new template version; a change set first, as in
+[MIGRATION.md](MIGRATION.md), shows what CloudFormation will do): same list → select `buldoz-bootstrap`
 → *Update* → *Replace existing template* → *Upload a template file* → the
 new file → *Next* through the pages (parameters keep their values) → tick the
 IAM acknowledgement → *Submit*. The state bucket and the secret's value
@@ -90,7 +101,7 @@ Alternative, with credentials of the account at hand (not the owner's path):
 
 ```sh
 aws cloudformation deploy --region eu-north-1 --stack-name buldoz-bootstrap \
-  --template-file test-infra/bootstrap.cfn.yaml --capabilities CAPABILITY_NAMED_IAM \
+  --template-file aws/bootstrap.cfn.yaml --capabilities CAPABILITY_NAMED_IAM \
   --parameter-overrides BuildArch=arm
 aws cloudformation update-termination-protection --region eu-north-1 \
   --stack-name buldoz-bootstrap --enable-termination-protection
@@ -156,13 +167,13 @@ console sign-in anyway).
 2. On the App's page: note the **App ID**; at the bottom, *Private keys* →
    *Generate a private key*: a `.pem` file downloads.
 3. *Install App* (left menu) → *Install* next to buldoz-dev → **Only select
-   repositories**: `buldoz`, `buldoz-python` and `buldoz-aws` → *Install*. The page you land
+   repositories**: `buldoz`, `buldoz-python`, `buldoz-aws` and `buldoz-testinfra` → *Install*. The page you land
    on ends with `/installations/<number>`: that number is the **installation
    id**.
 
    App permissions apply to every selected repository; each token the jobs
-   mint is narrowed further: contents read on all three for the checkout, statuses
-   and issues on buldoz-aws only for the reports.
+   mint is narrowed further: contents read on all four for the checkout, statuses
+   and issues on buldoz-aws and buldoz-testinfra only for the reports.
 4. Optional: [buldoz-aws → Labels → New label](https://github.com/buldoz-dev/buldoz-aws/labels)
    `nightly-aws` (the reports find their issue by title if the label is
    missing).
@@ -210,11 +221,13 @@ them): the same override with `BULDOZ_NIGHTLY_FORCE` = `1`.
   lines in [CloudWatch Logs `/buldoz/buldoz-bootstrap-deploy`](https://eu-north-1.console.aws.amazon.com/cloudwatch/home?region=eu-north-1#logsV2:log-groups/log-group/$252Fbuldoz$252Fbuldoz-bootstrap-deploy).
 - The nightly build: [`buldoz-nightly-aws` history](https://eu-north-1.console.aws.amazon.com/codesuite/codebuild/projects/buldoz-nightly-aws/history?region=eu-north-1)
   (logs in `/buldoz/buldoz-nightly`).
-- On GitHub, the [commits of buldoz-aws main](https://github.com/buldoz-dev/buldoz-aws/commits/main):
-  the deployed commit carries the statuses **`deploy-test-infra`**
-  ("test-infra applied: …") and **`nightly-aws`** ("real AWS: N passed, …");
-  click the mark next to the commit to see them and their log links.
-- An open issue **"Nightly real-AWS run failing"** (label `nightly-aws`) while
+- On GitHub, the [commits of buldoz-testinfra main](https://github.com/buldoz-dev/buldoz-testinfra/commits/main):
+  the deployed commit carries the status **`deploy-test-infra`** ("test-infra
+  applied: …"), then **`nightly-aws`** ("real AWS: N passed, …"); the tested
+  [commit of buldoz-aws main](https://github.com/buldoz-dev/buldoz-aws/commits/main)
+  carries the same `nightly-aws`. Click the mark next to a commit to see them
+  and their log links.
+- An open issue in buldoz-aws **"Nightly real-AWS run failing"** (label `nightly-aws`) while
   deploys or nights are red: one per failure streak, a comment per red run,
   closed by the next green night.
 - The sweep stops starting stacks 15 minutes before the build's timeout and
@@ -236,7 +249,8 @@ them): the same override with `BULDOZ_NIGHTLY_FORCE` = `1`.
 ## Changing the infrastructure
 
 - New types under test, wider runner permissions: `policies.py` (and
-  `main.py`), merged to `main`, applied the next night (or start a deploy).
+  `main.py`), merged to this repository's `main`, applied the next night (or
+  start a deploy). The tests themselves: buldoz-aws `conformance/aws`.
   The ceiling caps whatever the runner policy says, and every role the
   runner or the tests create must carry it as boundary (the ceiling refuses
   any other `CreateRole`), so no new role escapes it. A new type under test
@@ -300,13 +314,17 @@ the night red, and lists the resource in the report.
 ## Checks
 
 ```sh
-uvx cfn-lint test-infra/bootstrap.cfn.yaml
-uv run pytest -q test-infra          # template limits, deploy flow, policies, report, sweep, janitor
-# the janitor's aws-nuke dry run on Floci (an aws-nuke binary of the pinned version):
+uvx cfn-lint aws/bootstrap.cfn.yaml
+uv run pytest -q aws                 # template limits, deploy flow, policies, report, sweep, janitor (CI)
+# On Floci, in buldoz-aws's environment (the engine, the provider, its bundle), from the
+# sibling checkouts ../buldoz-aws, ../buldoz, ../buldoz-python:
+cd ../buldoz-aws
+BULDOZ_TEST_FLOCI_ENDPOINT=http://127.0.0.1:19566 uv run pytest -q ../buldoz-testinfra/aws/nightly/tests/test_sweep.py
+# the janitor's aws-nuke dry run (an aws-nuke binary of the pinned version):
 BULDOZ_TEST_FLOCI_ENDPOINT=http://127.0.0.1:19566 BULDOZ_TEST_AWS_NUKE=/path/to/aws-nuke \
-  uv run pytest -q test-infra/nightly/tests/test_janitor.py
+  uv run pytest -q ../buldoz-testinfra/aws/nightly/tests/test_janitor.py
 ```
 
 Rehearsal on Floci (CloudFormation there creates every resource but the
-budget, which it stubs, and ignores `Rules`): docs/plan/m4-real-aws.md
-§ Checks.
+budget, which it stubs, and ignores `Rules`): buldoz-aws
+[docs/plan/m4-real-aws.md](https://github.com/buldoz-dev/buldoz-aws/blob/main/docs/plan/m4-real-aws.md) § Checks.
