@@ -354,3 +354,70 @@ def test_the_evaluator_reads_negations_and_absent_keys():
     bounded = Principal("arn:aws:iam::1:role/r", [deny], {"Statement": [
         {"Effect": "Allow", "Action": "s3:*", "Resource": "*"}]})
     assert bounded.may("s3:GetObject", "arn:aws:s3:::b/k") and not bounded.may("sqs:CreateQueue")
+
+
+# ---- M7.5: the runner under the generated documents (main.py, runner_allows = "generated").
+# The generated allows name a few actions the hand-written ones never did
+# (nightly/tests/test_generated_allows.py GENERATED_ONLY): this plays them against the kept
+# denies and the ceiling, and the attack paths again.
+
+
+@pytest.fixture(scope="module")
+def generated_runner(ceiling) -> Principal:
+    import generated
+    return Principal(RUNNER, [
+        policies.without_generated(
+            policies.runner_policy(account=ACCOUNT, region=REGION, secret_arn=SECRET,
+                                   log_group=policies.LOG_GROUP, ceiling_arn=CEILING_ARN)),
+        policies.without_generated(policies.runner_infra_policy(account=ACCOUNT, region=REGION)),
+        policies.runner_net_policy(account=ACCOUNT, region=REGION),
+        policies.runner_svc_policy(account=ACCOUNT, region=REGION),
+        policies.runner_edge_policy(account=ACCOUNT, region=REGION),
+        *[document for _, document in generated.documents(account=ACCOUNT, region=REGION)]], ceiling)
+
+
+def test_no_attack_step_opens_under_the_generated_documents(generated_runner):
+    for action, resource, context in ATTACKS:
+        assert not generated_runner.may(action, resource, **context), (action, resource)
+
+
+def test_the_generated_only_grants_stay_denied(generated_runner):
+    """What the generated documents allow beyond the hand-written ones is caught by
+    the kept NoEscalation deny or the ceiling (GENERATED_ONLY's reasons)."""
+    role, key = ROLE + "bdzt-role", f"arn:aws:kms:{REGION}:{ACCOUNT}:key/k"
+    assert not generated_runner.may("iam:PutRolePermissionsBoundary", role)
+    assert not generated_runner.may("iam:DeleteRolePermissionsBoundary", role)
+    assert not generated_runner.may("iam:UpdateAssumeRolePolicy", role)
+    assert not generated_runner.may("iam:DetachGroupPolicy", f"{IAM}:group/admins")  # no group has a test path
+    assert not generated_runner.may("iam:DetachUserPolicy", f"{IAM}:user/admin")  # outside the test path
+    assert not generated_runner.may("kms:PutKeyPolicy", key)
+    assert not generated_runner.may("kms:CreateGrant", key)  # a grant not made by Lambda
+    assert generated_runner.may("kms:CreateGrant", key,  # Lambda's own, as the hand-written mode has it
+                                **{"kms:ViaService": f"lambda.{REGION}.amazonaws.com"})
+    # and the attach cap still comes from the kept denies, not the dropped statements
+    assert generated_runner.may("iam:AttachRolePolicy", role, **{"iam:PolicyARN": f"{IAM}:policy/buldoz-test/bdzt-p"})
+    assert not generated_runner.may("iam:AttachRolePolicy", role, **{"iam:PolicyARN": f"{IAM}:policy/other"})
+
+
+def test_the_runner_still_works_under_the_generated_documents(generated_runner):
+    """test_the_bounded_roles_still_do_their_work's runner lines, generated mode."""
+    assert generated_runner.may("iam:CreateRole", ROLE + "bdzt-role", **{"iam:PermissionsBoundary": CEILING_ARN})
+    assert generated_runner.may("iam:PutRolePolicy", ROLE + "bdzt-role")
+    assert generated_runner.may("iam:PassRole", ROLE + "bdzt-role", **{"iam:PassedToService": "lambda.amazonaws.com"})
+    assert generated_runner.may("iam:PassRole", ROLE + "bdzt-node", **{"iam:PassedToService": "eks.amazonaws.com"})
+    assert generated_runner.may("sqs:CreateQueue", f"arn:aws:sqs:{REGION}:{ACCOUNT}:bdzt-q")
+    assert generated_runner.may("s3:CreateBucket", "arn:aws:s3:::bdzt-bucket")
+    assert generated_runner.may("kms:CreateKey")
+    assert generated_runner.may("lambda:CreateFunction", f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:bdzt-f")
+    assert generated_runner.may("lambda:AddPermission", f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:bdzt-f",
+                                **{"lambda:Principal": "sqs.amazonaws.com"})
+    assert generated_runner.may("secretsmanager:GetSecretValue", SECRET)  # the kept infra statements
+    assert generated_runner.may("logs:PutLogEvents", f"{LOG_GROUP}:log-stream:s")
+    assert generated_runner.may("codebuild:BatchGetBuilds", NIGHTLY)
+    assert generated_runner.may("scheduler:GetSchedule", DEPLOY_SCHEDULE)
+    assert generated_runner.may("iam:ListInstanceProfilesForRole", ROLE + "bdzt-role")  # the janitor's (kept)
+    assert generated_runner.may("ec2:RunInstances")  # Phase A untouched by the mode
+    assert not generated_runner.may("sqs:CreateQueue", f"arn:aws:sqs:eu-west-1:{ACCOUNT}:bdzt-q",
+                                    **{"aws:RequestedRegion": "eu-west-1"})
+    assert not generated_runner.may("s3:DeleteObject",  # the */* delete cannot touch the state
+                                    f"arn:aws:s3:::buldoz-bootstrap-state-{ACCOUNT}/test-infra/state")
