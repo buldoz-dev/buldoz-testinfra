@@ -16,7 +16,7 @@ Two layers:
 
 | Path | What | Changed by |
 |---|---|---|
-| `bootstrap.cfn.yaml` | CloudFormation stack `buldoz-bootstrap`: state bucket, **ceiling** (permissions boundary), read-only role `buldoz-bootstrap-reader`, deploy role + CodeBuild project `buldoz-bootstrap-deploy` + its log group, the GitHub App secret (empty), the budget: only what the automation must not change itself | the account owner, by hand, rarely |
+| `bootstrap.cfn.yaml` | CloudFormation stack `buldoz-bootstrap`: state bucket, **ceiling** (permissions boundary), read-only role `buldoz-bootstrap-reader`, deploy role + CodeBuild project `buldoz-bootstrap-deploy` + its log group, the GitHub App secret (empty), the batch starter `buldoz-bootstrap-batch-starter` + its GitHub OIDC provider (§ 5b), the budget: only what the automation must not change itself | the account owner, by hand, rarely |
 | `main.py`, `policies.py`, `buldoz.toml` | Buldoz stack `test-infra`: runner role (bounded by the ceiling) + policy, CodeBuild project `buldoz-nightly-aws` + log group, the nightly schedule `buldoz-nightly-deploy` + its role (the only one the ceiling lets start the deploy); the registry bundle is buldoz-aws's (`buldoz.toml`: `../../buldoz-aws`, a sibling checkout) | a merge to `main`; applied every night by the deploy job |
 | `deploy/buildspec.yml` | the deploy job: token → checkout → `deploy.py` (embedded in the template: a test keeps them equal) | with the template |
 | `deploy/deploy.py` | init the store (first run) → plan → refuse deletes/replaces → apply → GitHub status → start the nightly | a merge to `main` |
@@ -212,6 +212,41 @@ change in `main.py` first.
 
 To run the tests on a commit that is already green (the deploy would skip
 them): the same override with `BULDOZ_NIGHTLY_FORCE` = `1`.
+
+## 5b. Batch runs from a pull-request label (once)
+
+A label on a buldoz-aws pull request starts the nightly project on the PR's
+head commit (buldoz-aws docs/plan/aws-coverage.md § Decided: a batch's real-AWS
+run before merge, no laptop session). The bootstrap holds the AWS side: the
+GitHub OIDC provider and the role `buldoz-bootstrap-batch-starter`, whose one
+permission is starting (and watching) `buldoz-nightly-aws`; the nightly's
+buildspec already takes `PROVIDER_REF` (the PR head) and `PYTEST_ARGS` (the
+batch's `-k` shard). The role cannot live in test-infra: the deploy role only
+creates ceiling-bounded roles, and the ceiling denies every bounded role
+`codebuild:StartBuild` on `buldoz-nightly-*` (`HandsOffTestInfra`).
+
+After the stack update that adds it, in **buldoz-aws** (the workflow itself is
+a buldoz-aws pull request, not this repository's):
+
+1. [Settings → Environments → New environment](https://github.com/buldoz-dev/buldoz-aws/settings/environments):
+   **`real-aws`**. The role's trust names exactly this environment
+   (`repo:buldoz-dev/buldoz-aws:environment:real-aws`); protection rules here
+   (e.g. required reviewer) gate every assumption further.
+2. An Actions **variable** (not a secret: an ARN only) `BATCH_STARTER_ROLE_ARN`
+   = the stack's `BatchStarterRoleArn` output, and `AWS_TEST_REGION` = the
+   account's region.
+3. The label workflow (`labeled` on `real-aws`, environment `real-aws`,
+   `permissions: id-token: write`): `aws-actions/configure-aws-credentials`
+   with that role, then `aws codebuild start-build --project-name
+   buldoz-nightly-aws` with `PROVIDER_REF` = the PR head SHA and the batch's
+   `PYTEST_ARGS`.
+
+Trust path, accepted with that decision: whoever gets the workflow to run can
+also override the build's buildspec and run code as the runner (capped by the
+ceiling; the App key readable), so the workflow must trigger on the label
+alone — adding a label needs triage access — and the environment's protection
+rules are the second gate. The build reports `nightly-aws` statuses as every
+night does.
 
 ## 6. What to check
 
