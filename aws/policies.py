@@ -40,6 +40,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import generated
+
 PREFIX = "bdzt"
 ROLE_PATH = "/buldoz-test/"
 INFRA = "buldoz-nightly"  # names of test-infra's own roles, policies, project, log group
@@ -60,11 +62,19 @@ RUNNER_ROLE = f"{INFRA}-runner"  # the nightly project's role; its managed polic
 # EKS (A4, A5).
 RUNNER_POLICIES = [RUNNER_ROLE, f"{INFRA}-runner-infra", f"{INFRA}-runner-net", f"{INFRA}-runner-svc",
                    f"{INFRA}-runner-edge"]
+# M7.5 (engine 18 § Build order): the provider-generated allow documents (aws/generated.py,
+# snapshot aws/generated-allows.json), attached only under `runner_allows = "generated"`
+# (buldoz.toml; main.py). The names carry the INFRA prefix: the janitor keeps them, the
+# ceiling's HandsOffTestInfra and HandsOffTheInfrastructure below protect them.
+GENERATED_RUNNER_POLICIES = generated.document_names()
 LOG_GROUP = f"/buldoz/{INFRA}"
 DEPLOY_SCHEDULE = f"{INFRA}-deploy"
 # every name test-infra gives (main.py), exactly: the janitor keeps these and nothing
-# else of the tests' namespace (a test object merely containing "buldoz-nightly" goes)
-INFRA_NAMES = frozenset({RUNNER_ROLE, *RUNNER_POLICIES, SCHEDULER_ROLE, NIGHTLY_PROJECT, LOG_GROUP, DEPLOY_SCHEDULE})
+# else of the tests' namespace (a test object merely containing "buldoz-nightly" goes).
+# The generated policies' names are listed whether or not the mode is on: unused names
+# keep nothing alive, and the set stays one constant.
+INFRA_NAMES = frozenset({RUNNER_ROLE, *RUNNER_POLICIES, *GENERATED_RUNNER_POLICIES, SCHEDULER_ROLE,
+                         NIGHTLY_PROJECT, LOG_GROUP, DEPLOY_SCHEDULE})
 DEPLOY_PROJECT = "buldoz-bootstrap-deploy"  # bootstrap.cfn.yaml
 
 EC2_TYPES_UNDER_TEST = [
@@ -432,6 +442,30 @@ EDGE_READS = [
     "eks:ListClusters", "eks:DescribeCluster", "eks:ListNodegroups", "eks:DescribeNodegroup",
     "eks:DescribeUpdate", "eks:ListUpdates",
 ]
+
+
+# ---- M7.5: which hand-written Allow statements the generated documents replace. Under
+# `runner_allows = "generated"` (buldoz.toml; main.py) these are dropped from the two
+# documents below and aws/generated-allows.json is attached instead; every Deny and every
+# other Allow stays hand-written: the infra statements (GitHubApp, OwnLogs, OwnBuilds), the
+# lists the janitor shares (Read, InfraRead), CloudControl (the generic tier answers
+# resource-any: generated.py says why it is not generated), RolesUnderTest (the janitor's
+# iam:ListInstanceProfilesForRole), TestIamPassRole (Phase A passes roles to services no
+# native type serves yet) and all of Phase A (runner_net/svc/edge_policy). The diff test
+# (nightly/tests/test_generated_allows.py) pins both directions, action by action.
+GENERATED_COVERS = frozenset({
+    "ListedBucketsRead", "Ec2UnderTest", "KeysUnderTest", "TopicsUnderTest", "QueuesUnderTest",
+    "BucketsUnderTest",  # runner_policy
+    "LogGroupsUnderTest", "SecretsUnderTest", "ProjectsUnderTest", "SchedulesUnderTest", "BudgetsUnderTest",
+    "LambdaRead", "FunctionsUnderTest", "FunctionPermissionsForServices", "MappingsUnderTest", "MappingTags",
+    "TestIamRolePolicies", "TestIamPolicies",  # runner_infra_policy
+})
+
+
+def without_generated(document: dict[str, Any]) -> dict[str, Any]:
+    """The document under ``runner_allows = "generated"``: the Allow statements
+    the generated documents cover dropped, everything else untouched."""
+    return {**document, "Statement": [s for s in document["Statement"] if s["Sid"] not in GENERATED_COVERS]}
 
 
 def _in_region(region: str) -> dict[str, Any]:
