@@ -29,6 +29,7 @@ the bootstrap's StoreUrl output.
 import json
 from pathlib import Path
 
+import generated
 import policies
 
 from buldoz import Config, ResourceOptions, export
@@ -52,6 +53,16 @@ project_arn = f"arn:aws:codebuild:{region}:{account}:project/{project_name}"
 
 logs = aws.logs.LogGroup("logs", log_group_name=log_group_name, retention_in_days=30)
 
+# ---- M7.5 rollout switch (buldoz.toml [config], or BULDOZ_CONFIG_RUNNER_ALLOWS on a
+# manual deploy): "hand" (default) attaches exactly the five hand-written documents;
+# "generated" drops the Allow statements the provider-generated documents cover
+# (policies.GENERATED_COVERS) and attaches aws/generated-allows.json instead — denies,
+# infra statements, the janitor's reads and Phase A stay hand-written either way.
+runner_allows = config.get("runner_allows") or "hand"
+if runner_allows not in ("hand", "generated"):
+    raise ValueError(f"runner_allows: hand or generated, got {runner_allows!r}")
+strip = policies.without_generated if runner_allows == "generated" else lambda document: document
+
 # ---- the runner: what the tests may do (policies.py), capped by the ceiling.
 # protect: a delete or replace of the runner fails the plan, hence the deploy (proposal).
 runner = aws.iam.Role("runner", role_name=policies.RUNNER_ROLE, path=policies.ROLE_PATH,
@@ -62,14 +73,22 @@ runner = aws.iam.Role("runner", role_name=policies.RUNNER_ROLE, path=policies.RO
                       opts=ResourceOptions(protect=True))
 aws.iam.ManagedPolicy("runner-policy", managed_policy_name=policies.RUNNER_POLICIES[0], path=policies.ROLE_PATH,
                       description="what the nightly tests may do; see test-infra/policies.py",
-                      policy_document=policies.runner_policy(account=account, region=region,
-                                                             secret_arn=secret_arn, log_group=log_group_name,
-                                                             ceiling_arn=ceiling),
+                      policy_document=strip(policies.runner_policy(account=account, region=region,
+                                                                   secret_arn=secret_arn, log_group=log_group_name,
+                                                                   ceiling_arn=ceiling)),
                       roles=[runner.role_name])
 aws.iam.ManagedPolicy("runner-infra-policy", managed_policy_name=policies.RUNNER_POLICIES[1], path=policies.ROLE_PATH,
                       description="what the nightly tests may do (M4 types, test IAM); see test-infra/policies.py",
-                      policy_document=policies.runner_infra_policy(account=account, region=region),
+                      policy_document=strip(policies.runner_infra_policy(account=account, region=region)),
                       roles=[runner.role_name])
+if runner_allows == "generated":
+    # the provider-generated documents (aws/generated.py; reviewed in aws/generated-allows.json),
+    # with the deploy's account and region in place of the snapshot's sentinels
+    for n, (generated_name, generated_document) in enumerate(generated.documents(account=account,
+                                                                                 region=region), 1):
+        aws.iam.ManagedPolicy(f"runner-gen-{n}", managed_policy_name=generated_name, path=policies.ROLE_PATH,
+                              description="generated runner allows (M7.5); see aws/generated.py",
+                              policy_document=generated_document, roles=[runner.role_name])
 # Phase A (buldoz-aws docs/plan/aws-coverage.md § Permissions), split by service family
 # (one managed policy holds 6144 characters): aws/policies.py says what each one grants.
 aws.iam.ManagedPolicy("runner-net-policy", managed_policy_name=policies.RUNNER_POLICIES[2], path=policies.ROLE_PATH,

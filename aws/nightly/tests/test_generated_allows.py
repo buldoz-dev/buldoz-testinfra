@@ -1,0 +1,285 @@
+"""The generated runner allows (aws/generated.py, snapshot
+aws/generated-allows.json) against the hand-written ones (aws/policies.py),
+action by action and offline — both sides are data in this repository. Like
+buldoz-aws's CloudFormation cross-check, every difference must be explained
+here or the test fails:
+
+- a hand-written Allow statement is either covered (policies.GENERATED_COVERS:
+  its actions in the generated documents, minus the pinned NOT_GENERATED
+  residue) or kept (KEPT_BECAUSE says why it stays hand-written);
+- a generated action no hand-written allow grants must be in GENERATED_ONLY,
+  with where it is denied anyway (deploy/tests/test_escalation.py proves those
+  denies against the ceiling and the kept documents);
+- every generated statement is scoped the way the hand-written ones are
+  (prefix or test path, else the region, else read-only), WIDER_RESOURCE
+  pinning the exceptions and what caps each.
+
+The snapshot's currency against buldoz-aws (the generator reruns) is the last
+test, skipped without buldoz_aws: run it from the buldoz-aws checkout
+(README § Checks)."""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import re
+
+import generated
+import policies
+import pytest
+
+ACCOUNT, REGION = generated.SENTINEL_ACCOUNT, generated.SENTINEL_REGION
+READ_VERBS = ("Get", "List", "Describe", "View", "BatchGet", "Head")
+
+# hand-written Allow statements the generated documents do not replace, and why
+KEPT_BECAUSE = {
+    # runner_policy
+    "Read": "infra (sts:GetCallerIdentity), the janitor's extra listers, and the by_owner "
+            "lists the engine and the janitor share",
+    "CloudControl": "the generic tier's generated answers put the handlers on resource any "
+                    "(aws/generated.py says why that is not used); Cancel/ListResourceRequests "
+                    "have no generated source",
+    "RolesUnderTest": "the janitor lists a role's instance profiles before deleting it "
+                      "(iam:ListInstanceProfilesForRole); iam:UpdateRoleDescription is unserved",
+    "GitHubApp": "infra: the App key read, not provider-derived",
+    "OwnLogs": "infra: the build's own log stream",
+    "OwnBuilds": "infra: the sweep reads which nightly builds still run",
+    # runner_infra_policy
+    "InfraRead": "the by_owner lists plus the janitor's logs:DescribeLogStreams",
+    "TestIamPassRole": "Phase A passes test roles to ec2/ecs-tasks/eks/events; the generated "
+                       "documents cover only the native types' services (codebuild, lambda, scheduler)",
+    # Phase A (runner_net/svc/edge_policy): hand-written until the batches make the types native
+    **dict.fromkeys(
+        ["NetRead", "Ec2NetworkingUnderTest", "Ec2InstancesUnderTest", "NatGatewaysUnderTest",
+         "AutoScalingUnderTest", "ElbUnderTest", "SvcRead", "InstanceProfilesUnderTest",
+         "OidcProvidersUnderTest", "AliasesUnderTest", "ParametersUnderTest", "SubscriptionsUnderTest",
+         "RulesUnderTest", "AlarmsUnderTest", "RepositoriesUnderTest", "TablesUnderTest", "EcsUnderTest",
+         "EcsTaskDefinitionLifecycle", "ApisUnderTest", "EdgeRead", "RegionalCreates", "GlobalCreates",
+         "ZonesUnderTest", "CertificatesUnderTest", "CloudFrontUnderTest", "CognitoUnderTest",
+         "RdsUnderTest", "EksUnderTest"],
+        "phase-a: not a native type yet (buldoz-aws docs/plan/aws-coverage.md); generated with its batch"),
+}
+
+# actions of covered statements the generated documents do not grant: what the flip to
+# "generated" removes from the runner, each on purpose (stale entries fail the test)
+NOT_GENERATED = {
+    "ec2:AuthorizeSecurityGroupEgress": "the SecurityGroup mapping serves ingress only; egress "
+                                        "rules are Phase A's SecurityGroupEgress",
+    "ec2:RevokeSecurityGroupEgress": "with AuthorizeSecurityGroupEgress above",
+    "ec2:UpdateSecurityGroupRuleDescriptionsIngress": "the mapping updates rules with "
+                                                      "ModifySecurityGroupRules (generated)",
+    "iam:SetDefaultPolicyVersion": "the ManagedPolicy mapping creates a new version and deletes "
+                                   "the old; it never sets a default by itself",
+    "logs:UntagLogGroup": "legacy tag API; the mapping uses UntagResource (generated)",
+    "logs:ListTagsLogGroup": "legacy tag API; the mapping uses ListTagsForResource (generated)",
+    "lambda:GetFunctionConcurrency": "the read is GetFunction/GetFunctionConfiguration, which "
+                                     "return the concurrency",
+}
+
+# hand-written wildcards inside covered statements: by nature wider than the generated
+# action set, which is the point of M7.5 (the provider says which actions are needed)
+WILDCARDS_COVERED = {
+    "s3:*": "BucketsUnderTest: the generated documents name the bucket actions the mappings call",
+    "sqs:*": "QueuesUnderTest: the generated documents name the queue actions the mappings call",
+}
+
+# generated actions no hand-written allow grants, and what denies each anyway
+# (deploy/tests/test_escalation.py evaluates these against the ceiling and the kept denies)
+GENERATED_ONLY = {
+    "iam:PutRolePermissionsBoundary": "the kept NoEscalation deny (policies.ESCALATION)",
+    "iam:DeleteRolePermissionsBoundary": "the kept NoEscalation deny (policies.ESCALATION)",
+    "iam:UpdateAssumeRolePolicy": "the kept NoEscalation deny (policies.ESCALATION)",
+    "iam:DetachGroupPolicy": "the ceiling's IamWritesUnderTestPathOnly (groups have no test path)",
+    "iam:DetachUserPolicy": "the ceiling's IamWritesUnderTestPathOnly (users have no test path)",
+    "kms:PutKeyPolicy": "the ceiling's NoSharing (a key policy can open the key to another account)",
+    "kms:CreateGrant": "the ceiling's GrantsOnlyThroughLambda (generated with kms:ViaService lambda)",
+}
+
+# generated statements whose resource is neither name- nor path-scoped and whose actions
+# are not read-only: what bounds each (the region condition is checked separately)
+WIDER_RESOURCE = {
+    "iam:AttachRolePolicy": "role/*: a referenced role; the kept NoIamWritesElsewhere and "
+                            "AttachTestPoliciesOnly denies cap it to the test path and policies",
+    "iam:DetachRolePolicy": "role/*: with AttachRolePolicy above",
+    "iam:DetachGroupPolicy": "group/*: denied whole by the ceiling (GENERATED_ONLY)",
+    "iam:DetachUserPolicy": "user/*: denied whole by the ceiling (GENERATED_ONLY)",
+    "iam:PassRole": "role/*: per-service iam:PassedToService conditions (generated), and the kept "
+                    "NoIamWritesElsewhere deny caps it to the test path",
+    "s3:DeleteObject": "*/*: region-bound; the only non-test bucket, the state bucket, is under "
+                       "the ceiling's HandsOffTheBootstrap",
+    "s3:DeleteObjectVersion": "*/*: with DeleteObject above",
+    "lambda:AddPermission": "function:*: region-bound; the ceiling's FunctionsForServicesOnly "
+                            "caps the principal (the hand-written condition's job)",
+    "lambda:RemovePermission": "function:*: region-bound, a referenced function",
+    "lambda:CreateEventSourceMapping": "resource any (an ESM has no ARN at create): region-bound; "
+                                       "the hand-written statement's lambda:FunctionArn condition "
+                                       "is not derived",
+    "kms:CreateKey": "resource any (keys have no name): region-bound, as the hand-written "
+                     "KeysUnderTest statement is",
+}
+
+
+def hand_docs() -> list[dict]:
+    return [policies.runner_policy(account=ACCOUNT, region=REGION, secret_arn="sentinel-secret",
+                                   log_group=policies.LOG_GROUP, ceiling_arn="sentinel-ceiling"),
+            policies.runner_infra_policy(account=ACCOUNT, region=REGION),
+            policies.runner_net_policy(account=ACCOUNT, region=REGION),
+            policies.runner_svc_policy(account=ACCOUNT, region=REGION),
+            policies.runner_edge_policy(account=ACCOUNT, region=REGION)]
+
+
+def _actions(statement) -> list[str]:
+    value = statement.get("Action", [])
+    return [value] if isinstance(value, str) else list(value)
+
+
+def _resources(statement) -> list[str]:
+    value = statement.get("Resource", [])
+    return [value] if isinstance(value, str) else list(value)
+
+
+def hand_allows() -> dict[str, dict]:
+    return {s["Sid"]: s for d in hand_docs() for s in d["Statement"] if s["Effect"] == "Allow"}
+
+
+def generated_statements() -> list[dict]:
+    return [s for d in generated.load()["documents"] for s in d["policy"]["Statement"]]
+
+
+def generated_actions() -> set[str]:
+    return {a for s in generated_statements() for a in _actions(s)}
+
+
+def _read_only(action: str) -> bool:
+    return action.split(":", 1)[1].startswith(READ_VERBS)
+
+
+# ---- the snapshot itself
+
+
+def test_snapshot_documents_are_managed_policies():
+    snapshot = generated.load()
+    assert snapshot["documents"], "no generated documents"
+    assert [d["name"] for d in snapshot["documents"]] == \
+        [f"{generated.NAME_PREFIX}-{n}" for n in range(1, len(snapshot["documents"]) + 1)]
+    sids = []
+    for document in snapshot["documents"]:
+        policy = document["policy"]
+        assert len(json.dumps(policy, separators=(",", ":"))) < 6144  # characters, whitespace excluded
+        assert policy["Version"] == "2012-10-17" and set(policy) == {"Version", "Statement"}
+        for statement in policy["Statement"]:
+            assert statement["Effect"] == "Allow"  # no guard: generated.py says why
+            sids.append(statement["Sid"])
+    assert len(set(sids)) == len(sids)
+    assert {w["code"] for w in snapshot["warnings"]} <= {"split"}  # several documents is expected
+    assert set(snapshot["meta"]) == {"mappings", "service_reference", "account", "region"}
+
+
+def test_sentinels_are_substituted():
+    documents = generated.documents(account="210987654321", region="eu-north-1")
+    assert [name for name, _ in documents] == policies.GENERATED_RUNNER_POLICIES
+    for _, policy in documents:
+        text = json.dumps(policy)
+        assert generated.SENTINEL_ACCOUNT not in text and generated.SENTINEL_REGION not in text
+        assert "210987654321" in text and "eu-north-1" in text
+
+
+def test_every_generated_statement_is_scoped():
+    """The hand-written rule (test_policies): a write is bounded by the test prefix
+    or path where the ARN carries a name, by the region otherwise; WIDER_RESOURCE
+    pins each exception and what caps it."""
+    wide_hit = set()
+    for statement in generated_statements():
+        resources = _resources(statement)
+        named = all(re.search(r"bdzt|/buldoz-test/", r) for r in resources)
+        region_bound = REGION in (statement.get("Condition", {}).get("StringEquals", {})
+                                  .get("aws:RequestedRegion", []))
+        for action in _actions(statement):
+            if _read_only(action) or named or region_bound:
+                continue
+            assert action in WIDER_RESOURCE, (statement["Sid"], action, resources)
+            wide_hit.add(action)
+    # iam is global (no region condition), so its wide entries must all be exercised;
+    # the region-bound ones (s3, lambda, kms) are documented but tripped only by the
+    # resource rule when iam is involved — check them against the documents directly
+    for action in WIDER_RESOURCE:
+        granting = [s for s in generated_statements() if action in _actions(s)]
+        assert granting, f"WIDER_RESOURCE is stale: {action} is not generated"
+        assert any(not all(re.search(r"bdzt|/buldoz-test/", r) for r in _resources(s))
+                   for s in granting), f"WIDER_RESOURCE is stale: {action} is name-scoped now"
+
+
+# ---- the diff, both directions
+
+
+def test_every_hand_written_allow_is_covered_or_kept():
+    allows = hand_allows()
+    assert set(KEPT_BECAUSE) | set(policies.GENERATED_COVERS) == set(allows)
+    assert not set(KEPT_BECAUSE) & set(policies.GENERATED_COVERS)
+    gen = generated_actions()
+    missing, stale_not_generated = [], dict(NOT_GENERATED)
+    for sid in sorted(policies.GENERATED_COVERS):
+        for action in _actions(allows[sid]):
+            if "*" in action:
+                assert action in WILDCARDS_COVERED, (sid, action)
+                service = action.split(":", 1)[0]
+                assert any(a.startswith(f"{service}:") for a in gen), (sid, action)
+            elif action in gen:
+                pass
+            elif action in stale_not_generated:
+                stale_not_generated.pop(action)
+            else:
+                missing.append((sid, action))
+    assert missing == [], f"covered hand-written actions the generated documents do not grant: {missing}"
+    assert stale_not_generated == {}, f"NOT_GENERATED entries that are generated or gone: {stale_not_generated}"
+
+
+def test_every_generated_only_action_is_pinned_with_its_deny():
+    patterns = {a for s in hand_allows().values() for a in _actions(s)}
+
+    def hand_grants(action: str) -> bool:
+        return any(p == action or ("*" in p and fnmatch.fnmatchcase(action, p.replace("[", "[[]")))
+                   for p in patterns)
+
+    only = {a for a in generated_actions() if not hand_grants(a)}
+    assert only == set(GENERATED_ONLY), only.symmetric_difference(set(GENERATED_ONLY))
+    for action, reason in GENERATED_ONLY.items():
+        if "NoEscalation" in reason:
+            assert action in policies.ESCALATION, action  # the deny every mode keeps
+
+
+# ---- the "generated" mode's documents (main.py)
+
+
+def test_without_generated_drops_the_covered_allows_and_nothing_else():
+    documents = hand_docs()
+    covered_sids = {s["Sid"] for d in documents[:2] for s in d["Statement"]} & policies.GENERATED_COVERS
+    assert covered_sids == policies.GENERATED_COVERS  # every covered Sid names a real statement
+    for document in documents[:2]:
+        stripped = policies.without_generated(document)
+        kept = [s["Sid"] for s in stripped["Statement"]]
+        assert not set(kept) & policies.GENERATED_COVERS
+        assert [s["Sid"] for s in document["Statement"] if s["Sid"] not in policies.GENERATED_COVERS] == kept
+        denies = [s["Sid"] for s in document["Statement"] if s["Effect"] == "Deny"]
+        assert all(sid in kept for sid in denies)  # every deny survives the flip
+    for document in documents[2:]:  # Phase A documents are not touched by the mode
+        assert policies.without_generated(document) == document
+
+
+def test_the_runner_stays_under_the_managed_policy_quota():
+    """2 stripped + 3 Phase A + the generated documents, within the 10 managed
+    policies a role takes by default."""
+    assert policies.GENERATED_RUNNER_POLICIES == generated.document_names()
+    assert set(policies.GENERATED_RUNNER_POLICIES) <= policies.INFRA_NAMES
+    assert all(name.startswith(f"{policies.INFRA}-") for name in policies.GENERATED_RUNNER_POLICIES)
+    assert 5 + len(policies.GENERATED_RUNNER_POLICIES) <= 10
+
+
+# ---- currency (buldoz-aws's environment only: README § Checks)
+
+
+def test_snapshot_is_current_with_the_provider():
+    """The snapshot is what the generator gives from the buldoz-aws checkout next
+    to this repository; regenerate with ``aws/generated.py --write`` and review."""
+    pytest.importorskip("buldoz_aws")
+    assert generated.generate() == generated.load()
