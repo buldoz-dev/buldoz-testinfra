@@ -287,6 +287,10 @@ night does.
 - New types under test, wider runner permissions: `policies.py` (and
   `main.py`), merged to this repository's `main`, applied the next night (or
   start a deploy). The tests themselves: buldoz-aws `conformance/aws`.
+  When buldoz-aws's mappings or samples move, also regenerate the generated
+  allows (below): `cd ../buldoz-aws && uv run python
+  ../buldoz-testinfra/aws/generated.py --write`, and review the snapshot's
+  diff like a policy change.
   The ceiling caps whatever the runner policy says, and every role the
   runner or the tests create must carry it as boundary (the ceiling refuses
   any other `CreateRole`), so no new role escapes it. A new type under test
@@ -306,6 +310,25 @@ role may ever do (touch, pass or assume test-infra's roles, edit its
 project or schedule, read the App key, start the deploy) is denied there,
 and `deploy/tests/test_escalation.py` plays the known attack paths through
 the documents together. A change to either needs that test green.
+
+### Generated runner allows (M7.5)
+
+The native types' allow statements can come from the provider's own declared
+permissions instead of the hand-written lists: `aws/generated.py` feeds the
+nightly's inputs (every sampled type × every engine operation, names as
+`*bdzt*` patterns) to buldoz-aws's M7.4 render and stores the documents in
+`aws/generated-allows.json` (reviewed like any policy change).
+`nightly/tests/test_generated_allows.py` diffs them against the hand-written
+allows action by action and fails on any unexplained difference;
+`deploy/tests/test_escalation.py` plays the attack paths under them.
+
+Rollout: `runner_allows = "generated"` in `buldoz.toml` `[config]` (or
+`BULDOZ_CONFIG_RUNNER_ALLOWS=generated` as a deploy override for one night) —
+the covered hand-written statements (`policies.GENERATED_COVERS`) are dropped
+and the generated documents attached; every deny, the infra statements, the
+janitor's reads and Phase A stay hand-written either way. Default `hand`; flip
+back the same way if a generated night turns red. After green nights, a later
+change removes the hand-written native-type statements for good.
 
 ### Optional ceiling change (not applied)
 
@@ -352,6 +375,8 @@ the night red, and lists the resource in the report.
 ```sh
 uvx cfn-lint aws/bootstrap.cfn.yaml
 uv run pytest -q aws                 # template limits, deploy flow, policies, report, sweep, janitor (CI)
+# the generated allows' currency against buldoz-aws (regenerate: generated.py --write):
+cd ../buldoz-aws && uv run pytest -q ../buldoz-testinfra/aws/nightly/tests/test_generated_allows.py
 # On Floci, in buldoz-aws's environment (the engine, the provider, its bundle), from the
 # sibling checkouts ../buldoz-aws, ../buldoz, ../buldoz-python:
 cd ../buldoz-aws
