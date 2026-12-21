@@ -1,7 +1,7 @@
 {
   "//": "generated runner allows (M7.5): aws/generated.py --write, from the buldoz-aws checkout's environment; do not edit by hand",
   "meta": {
-    "mappings": "bf8d8b5fc2d62f696dee89f4ec8fbd1e11d0a2241d7db514c584eec6a2c70403",
+    "mappings": "d3bb86beae61f62a77019b95f71fc5bb62621aa2c63b5ddc1e6ff55fbbb763a4",
     "service_reference": "55873c6afb5852add95ffb90e830dca3596f660f7b3f8569973954169cc4da0b",
     "account": "111111111111",
     "region": "zz-sentinel-1"
@@ -391,6 +391,29 @@
             "Sid": "AllLambda2",
             "Effect": "Allow",
             "Action": [
+              "lambda:CreateEventSourceMapping",
+              "lambda:DeleteEventSourceMapping",
+              "lambda:GetEventSourceMapping",
+              "lambda:UpdateEventSourceMapping"
+            ],
+            "Resource": "*",
+            "Condition": {
+              "ArnLike": {
+                "lambda:FunctionArn": [
+                  "arn:aws:lambda:zz-sentinel-1:111111111111:function:*"
+                ]
+              },
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllLambda3",
+            "Effect": "Allow",
+            "Action": [
               "lambda:CreateFunction",
               "lambda:DeleteFunction",
               "lambda:DeleteFunctionConcurrency",
@@ -413,15 +436,12 @@
             }
           },
           {
-            "Sid": "AllLambda3",
+            "Sid": "AllLambda4",
             "Effect": "Allow",
             "Action": [
-              "lambda:DeleteEventSourceMapping",
-              "lambda:GetEventSourceMapping",
               "lambda:ListTags",
               "lambda:TagResource",
-              "lambda:UntagResource",
-              "lambda:UpdateEventSourceMapping"
+              "lambda:UntagResource"
             ],
             "Resource": "arn:aws:lambda:zz-sentinel-1:111111111111:event-source-mapping:*",
             "Condition": {
@@ -478,7 +498,6 @@
               "ec2:DescribeVpcs",
               "kms:CreateKey",
               "kms:ListKeys",
-              "lambda:CreateEventSourceMapping",
               "lambda:ListEventSourceMappings",
               "lambda:ListFunctions",
               "logs:DescribeLogGroups",
