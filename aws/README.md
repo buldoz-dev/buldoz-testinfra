@@ -232,9 +232,10 @@ a buldoz-aws pull request, not this repository's):
    **`real-aws`**. The role's trust names exactly this environment
    (`repo:buldoz-dev/buldoz-aws:environment:real-aws`); protection rules here
    (e.g. required reviewer) gate every assumption further.
-2. An Actions **variable** (not a secret: an ARN only) `BATCH_STARTER_ROLE_ARN`
-   = the stack's `BatchStarterRoleArn` output, and `AWS_TEST_REGION` = the
-   account's region.
+2. An **environment secret** on `real-aws` (the ARN carries the account id,
+   and secrets are masked in a public repository's logs) `BATCH_STARTER_ROLE_ARN`
+   = the stack's `BatchStarterRoleArn` output, and an Actions variable
+   `AWS_TEST_REGION` = the account's region.
 3. The label workflow (`labeled` on `real-aws`, environment `real-aws`,
    `permissions: id-token: write`): `aws-actions/configure-aws-credentials`
    with that role, then `aws codebuild start-build --project-name
