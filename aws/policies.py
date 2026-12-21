@@ -415,6 +415,7 @@ SVC_READS = [
     "ssm:DescribeParameters", "ssm:ListTagsForResource", "sns:ListSubscriptions",
     "sns:GetSubscriptionAttributes",  # a list reads every subscription (by_owner)
     "events:ListRules", "events:DescribeRule", "events:ListTargetsByRule", "events:ListTagsForResource",
+    "events:ListEventBuses",  # aws-nuke's CloudWatchEventsRule/Target listers walk the buses first (run of 12-21)
     "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource",
     "ecr:DescribeRepositories", "ecr:ListTagsForResource",
     "dynamodb:ListTables", "dynamodb:Describe*", "dynamodb:ListTagsOfResource",
