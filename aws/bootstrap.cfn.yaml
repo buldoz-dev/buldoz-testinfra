@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Buldoz AWS test account bootstrap (buldoz-testinfra aws/README.md): state bucket,
   ceiling (permissions boundary), deploy role + CodeBuild project, GitHub App secret
-  (empty). Deployed by hand, rarely; everything
+  (empty), batch starter (GitHub OIDC). Deployed by hand, rarely; everything
   else is the Buldoz stack test-infra, applied by the deploy project.
 
 # Names are fixed: every bootstrap resource starts with "buldoz-bootstrap" so the
@@ -114,6 +114,8 @@ Resources:
                      sso:*, sso-directory:*, identitystore:*]
             Resource: "*"
           # IAM writes only under /buldoz-test/ (reads stay open: the sweep lists roles).
+          # user/buldoz-test/* since Phase A (aws-coverage.md section Decided, ceiling item 2:
+          # AWS::IAM::User under the test path; see UsersUnderTestPathOnly below).
           - Sid: IamWritesUnderTestPathOnly
             Effect: Deny
             Action: [iam:Create*, iam:Delete*, iam:Put*, iam:Attach*, iam:Detach*, iam:Update*, iam:Tag*,
@@ -123,13 +125,23 @@ Resources:
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/buldoz-test/*
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/buldoz-test/*
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/buldoz-test/*
-          # No long-lived credentials, anywhere.
+              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:user/buldoz-test/*
+          # No long-lived credentials, anywhere (iam:CreateUser itself: the next statement).
           - Sid: NoUsersNorKeys
             Effect: Deny
-            Action: [iam:CreateUser, iam:CreateAccessKey, iam:CreateLoginProfile, iam:UpdateLoginProfile,
+            Action: [iam:CreateAccessKey, iam:CreateLoginProfile, iam:UpdateLoginProfile,
                      iam:CreateServiceSpecificCredential, iam:UploadSSHPublicKey,
                      iam:UploadSigningCertificate]
             Resource: "*"
+          # AWS::IAM::User under /buldoz-test/ only (Phase A, aws-coverage.md section Decided,
+          # ceiling item 2). A test user can never act: every credential a user could sign in
+          # or call with stays denied above, so the user is an inert IAM object the janitor
+          # removes. The runner's own documents still deny iam:CreateUser (policies.py
+          # ESCALATION) until the A6 batch serves the type.
+          - Sid: UsersUnderTestPathOnly
+            Effect: Deny
+            Action: iam:CreateUser
+            NotResource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:user/buldoz-test/*
           # A boundary, once set, stays: not removed, and only ever replaced by this ceiling.
           - Sid: BoundariesStay
             Effect: Deny
@@ -234,12 +246,23 @@ Resources:
           # No resource policy that opens an object to another account, where IAM can
           # tell (a key or queue policy given at create time cannot be: the janitor
           # deletes those objects every night; README "External access").
+          # s3:PutBucketPolicy: the next statement (Phase A, test buckets only).
           - Sid: NoSharing
             Effect: Deny
-            Action: [s3:PutBucketPolicy, s3:PutBucketAcl, s3:PutObjectAcl, kms:PutKeyPolicy,
+            Action: [s3:PutBucketAcl, s3:PutObjectAcl, kms:PutKeyPolicy,
                      sns:AddPermission, sqs:AddPermission, lambda:AddLayerVersionPermission, ram:*,
                      ec2:ModifySnapshotAttribute, ec2:ModifyImageAttribute, iam:UpdateAssumeRolePolicy]
             Resource: "*"
+          # AWS::S3::BucketPolicy on bdzt* test buckets only (Phase A, aws-coverage.md
+          # section Decided, ceiling item 1). IAM never reads a bucket policy's content, so
+          # the bucket's name is the only guard: never the bootstrap's (buldoz-bootstrap-*,
+          # also under HandsOffTheBootstrap), and a test bucket lives until the same night's
+          # janitor. The runner's own NoBucketExposure still denies both actions everywhere
+          # until the A6 batch serves the type.
+          - Sid: BucketPoliciesOnTestBucketsOnly
+            Effect: Deny
+            Action: [s3:PutBucketPolicy, s3:DeleteBucketPolicy]
+            NotResource: !Sub arn:${AWS::Partition}:s3:::bdzt*
           # Grants only through Lambda: a function with environment variables makes Lambda
           # create a grant on aws/lambda with the caller's credentials, Lambda picking the
           # grantee (night of 12-18).
@@ -553,6 +576,61 @@ Resources:
                          ssm:GetParametersByPath]
                 Resource: "*"
 
+  # ---- Batch runs from a pull-request label (buldoz-aws docs/plan/aws-coverage.md,
+  # Decided item 3): a label on a buldoz-aws pull request starts the nightly project on
+  # the PR's head commit (StartBuild with PROVIDER_REF, which nightly/buildspec.yml
+  # already takes; the runner's permissions still come from main's test-infra). The
+  # starter must live here and not in test-infra: the deploy role only creates roles
+  # bounded by the ceiling, and the ceiling's HandsOffTestInfra denies every bounded
+  # role codebuild:StartBuild on buldoz-nightly-* (so no test role starts a build).
+  # Trust path accepted by that decision: whoever can run the labelled workflow can
+  # override the build's buildspec and run code as the runner (ceiling-capped, App key
+  # readable), so the workflow must run only on a label, which needs triage access.
+  GitHubOIDCProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      # Ignored since 2023 (AWS trusts GitHub's certificate authorities for this issuer)
+      # but still accepted by the API: GitHub's two published root thumbprints.
+      ThumbprintList: [6938fd4d98bab03faadb97b34396831e3780aea1, 1c58a3a8518e8759bf075b76b750d4f2df264fcd]
+
+  # Assumable only by a buldoz-aws workflow job running in the GitHub environment
+  # "real-aws" (the label workflow declares it; protection rules on that environment,
+  # set in the buldoz-aws repository, gate the assumption further). Not bounded by the
+  # ceiling, like the deploy role; its one permission is starting the nightly project.
+  # The name prefix puts it under both HandsOffTheBootstrap denies: no bounded role nor
+  # the deploy role may touch, pass or re-trust it.
+  BatchStarterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: buldoz-bootstrap-batch-starter
+      Description: Starts the nightly project on a buldoz-aws pull request's head (label workflow, GitHub OIDC)
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Federated: !Ref GitHubOIDCProvider}
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubOwner}/${ProviderRepo}:environment:real-aws
+      Policies:
+        - PolicyName: start-the-nightly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: StartTheNightly
+                Effect: Allow
+                Action: codebuild:StartBuild
+                Resource: !Sub arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/buldoz-nightly-aws
+              - Sid: WatchTheNightly  # the workflow links and waits on the build it started
+                Effect: Allow
+                Action: [codebuild:BatchGetBuilds, codebuild:ListBuildsForProject]
+                Resource: !Sub arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/buldoz-nightly-aws
+
 Outputs:
   StateBucket:
     Value: !Ref StateBucket
@@ -566,6 +644,9 @@ Outputs:
   ReaderRoleArn:
     Description: Read-only role for the owner's tools (README section 2c)
     Value: !GetAtt ReaderRole.Arn
+  BatchStarterRoleArn:
+    Description: Role the buldoz-aws label workflow assumes to start a batch run (a buldoz-aws Actions variable)
+    Value: !GetAtt BatchStarterRole.Arn
   GitHubAppSecretArn:
     Value: !Ref GitHubAppSecret
   GitHubAppSecretName:

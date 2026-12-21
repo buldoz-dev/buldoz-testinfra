@@ -99,6 +99,7 @@ PIN = Path(__file__).with_name("aws-nuke.toml")
 RELEASES = "https://github.com/ekristen/aws-nuke/releases/download"
 
 BOOTSTRAP = "buldoz-bootstrap"  # name prefix of every bootstrap resource, and its stack (bootstrap.cfn.yaml)
+GITHUB_OIDC = "token.actions.githubusercontent.com"  # the bootstrap's OIDC provider (BatchStarterRole)
 TEST_INFRA_STACK = "test-infra"  # the Buldoz stack (main.py), tag buldoz:stack
 MANAGED_BY = "buldoz:managed-by"
 TEST_INFRA_STORE = "m2gza2chktjdn7z6vmuvdztsad"  # its store id, tag buldoz:managed-by (deploy/deploy.py STORE_ID)
@@ -128,18 +129,63 @@ TYPES_BY_STATEMENT = {
     "BudgetsUnderTest": ["BudgetsBudget"],
     "FunctionsUnderTest": ["LambdaFunction"],  # a function's permissions go with it
     "MappingsUnderTest": ["LambdaEventSourceMapping"],
+    # Phase A (policies.py runner_net_policy; routes and route table associations go with
+    # their table, listeners with their load balancer: aws-nuke has no type of their own)
+    "Ec2NetworkingUnderTest": ["EC2InternetGateway", "EC2InternetGatewayAttachment", "EC2RouteTable",
+                               "EC2Address", "EC2VPCEndpoint", "EC2KeyPair", "EC2LaunchTemplate"],
+    "Ec2InstancesUnderTest": ["EC2Instance"],
+    "NatGatewaysUnderTest": ["EC2NATGateway"],
+    "AutoScalingUnderTest": ["AutoScalingGroup"],  # lifecycle hooks go with the group
+    "ElbUnderTest": ["ELBv2", "ELBv2TargetGroup", "ELBv2ListenerRule"],
+    # Phase A (runner_svc_policy; an API's resources, methods, stages, routes and
+    # deployments go with the API)
+    "InstanceProfilesUnderTest": ["IAMInstanceProfile", "IAMInstanceProfileRole"],
+    "OidcProvidersUnderTest": ["IAMOpenIDConnectProvider"],
+    "AliasesUnderTest": ["KMSAlias"],
+    "ParametersUnderTest": ["SSMParameter"],
+    "SubscriptionsUnderTest": ["SNSSubscription"],
+    "RulesUnderTest": ["CloudWatchEventsRule", "CloudWatchEventsTarget"],
+    "AlarmsUnderTest": ["CloudWatchAlarm"],
+    "RepositoriesUnderTest": ["ECRRepository"],
+    "TablesUnderTest": ["DynamoDBTable"],
+    "EcsUnderTest": ["ECSCluster", "ECSService", "ECSTaskDefinition"],
+    "ApisUnderTest": ["APIGatewayRestAPI", "APIGatewayV2API"],
+    # Phase A (runner_edge_policy)
+    "ZonesUnderTest": ["Route53HostedZone", "Route53ResourceRecordSet"],
+    "CertificatesUnderTest": ["ACMCertificate"],
+    "CloudFrontUnderTest": ["CloudFrontDistribution", "CloudFrontOriginAccessControl"],
+    "CognitoUnderTest": ["CognitoUserPool", "CognitoUserPoolClient"],
+    "RdsUnderTest": ["RDSInstance", "RDSDBSubnetGroup"],
+    "EksUnderTest": ["EKSCluster", "EKSNodegroup"],
 }
 TYPES = [t for types in TYPES_BY_STATEMENT.values() for t in types]
 
 # aws-nuke's property holding the object's name, for the types the runner may only
-# touch on names carrying the test prefix (policies.py: *bdzt* resources).
+# touch on names carrying the test prefix (policies.py: *bdzt* resources). None: the
+# resource publishes no name property (v3.69.1), so the filter and the guard read the
+# object's name as aws-nuke prints it (a filter without "property": the legacy string).
+# Where the ARN is the only property carrying the name, the ARN (an ECS service's and an
+# EKS nodegroup's ARN carry their cluster's name; a listener rule's its load balancer's;
+# a subscription's its topic's). Route 53 is here although zone ids are not prefix-bound
+# (policies.py ZonesUnderTest): zone and record names are, and the scope filter is what
+# keeps the delegated validation subdomain's zone and records (no prefix in the name).
 NAME = {"SQSQueue": "QueueURL", "SNSTopic": "TopicARN", "S3Bucket": "Name", "CloudWatchLogsLogGroup": "Name",
         "SecretsManagerSecret": "Name", "CodeBuildProject": "ProjectName", "SchedulerSchedule": "Name",
         "BudgetsBudget": "Name", "LambdaFunction": "Name",
-        "LambdaEventSourceMapping": "FunctionArn"}  # a mapping has no name: the function it feeds
+        "LambdaEventSourceMapping": "FunctionArn",  # a mapping has no name: the function it feeds
+        "AutoScalingGroup": "Name", "ELBv2": "Name", "ELBv2TargetGroup": "ARN",
+        "ELBv2ListenerRule": "LoadBalancerName", "KMSAlias": "Name", "SSMParameter": "Name",
+        "SNSSubscription": "TopicARN", "CloudWatchEventsRule": "Name", "CloudWatchEventsTarget": "Name",
+        "CloudWatchAlarm": "Name", "ECRRepository": None, "DynamoDBTable": "Name",
+        "ECSCluster": "ARN", "ECSService": "ServiceARN", "ECSTaskDefinition": "Name",
+        "Route53HostedZone": "Name", "Route53ResourceRecordSet": "HostedZoneName",
+        "RDSInstance": "Identifier", "RDSDBSubnetGroup": "Name",
+        "EKSCluster": "Name", "EKSNodegroup": "Cluster", "IAMOpenIDConnectProvider": "Arn"}
 # IAM: the object's path (the runner writes under ROLE_PATH only) and its role's name.
-PATH = {"IAMRole": "Path", "IAMPolicy": "Path", "IAMRolePolicyAttachment": "RolePath", "IAMRolePolicy": "role:Path"}
-ROLE_NAME = {"IAMRole": "Name", "IAMRolePolicyAttachment": "RoleName", "IAMRolePolicy": "role:RoleName"}
+PATH = {"IAMRole": "Path", "IAMPolicy": "Path", "IAMRolePolicyAttachment": "RolePath", "IAMRolePolicy": "role:Path",
+        "IAMInstanceProfile": "Path", "IAMInstanceProfileRole": "role:Path"}
+ROLE_NAME = {"IAMRole": "Name", "IAMRolePolicyAttachment": "RoleName", "IAMRolePolicy": "role:RoleName",
+             "IAMInstanceProfile": "Name", "IAMInstanceProfileRole": "InstanceRole"}
 
 # The account's own roles (project account in an Organization, console sign-in,
 # AWS services): kept by path and by name.
@@ -153,9 +199,12 @@ PROTECTED_TAGS = {"aws:cloudformation:stack-name": BOOTSTRAP, "buldoz:stack": TE
                   "buldoz:managed-by": TEST_INFRA_STORE}
 
 
-def _keep(prop: str, value: str, kind: str = "exact", invert: bool = False) -> dict[str, Any]:
-    """One aws-nuke filter: the object is kept when it matches (or, inverted, when it does not)."""
-    return {"property": prop, "type": kind, "value": value, **({"invert": True} if invert else {})}
+def _keep(prop: str | None, value: str, kind: str = "exact", invert: bool = False) -> dict[str, Any]:
+    """One aws-nuke filter: the object is kept when it matches (or, inverted, when it
+    does not). ``prop`` None: no "property", so aws-nuke matches the object's name (the
+    legacy string) instead."""
+    return {**({"property": prop} if prop else {}), "type": kind, "value": value,
+            **({"invert": True} if invert else {})}
 
 
 def scope_filters() -> dict[str, list[dict[str, Any]]]:
@@ -190,6 +239,13 @@ def protected_filters() -> dict[str, list[dict[str, Any]]]:
     out["EC2SecurityGroup"] = [_keep("Name", "default")]  # every VPC's own (aws-nuke keeps them too)
     out["KMSKey"] = [_keep("Manager", "AWS"), _keep("State", "PendingDeletion"),  # aws-nuke's own filter, again
                      _keep("State", "PendingReplicaDeletion")]
+    # the default VPC's own gateway and main route table go with it (guard: "part of the
+    # default VPC"); aws-nuke itself already refuses main route tables and shared VPCs
+    for t in ("EC2InternetGateway", "EC2InternetGatewayAttachment", "EC2RouteTable"):
+        out[t] = [_keep("DefaultVPC", "true")]
+    # the bootstrap's GitHub OIDC provider (BatchStarterRole's trust): the one provider
+    # whose URL carries no test prefix that must stay (scope keeps it too: no bdzt in it)
+    out.setdefault("IAMOpenIDConnectProvider", []).append(_keep("Arn", GITHUB_OIDC, "contains"))
     return out
 
 
@@ -231,7 +287,10 @@ def nuke_config(account: str, region: str, endpoint: str | None = None,
         # aws-nuke maps a type to the first service its lower-cased name starts with;
         # "" (every type, and the account's session) comes last.
         services = ["sts", "iam", "ec2", "sqs", "sns", "s3", "kms", "cloudwatchlogs", "secretsmanager",
-                    "codebuild", "scheduler", "budgets", "lambda", ""]
+                    "codebuild", "scheduler", "budgets", "lambda",
+                    # Phase A listers; "" (last) catches every other service anyway
+                    "autoscaling", "elasticloadbalancing", "ssm", "events", "cloudwatch", "ecr", "dynamodb",
+                    "ecs", "apigateway", "route53", "acm", "cloudfront", "cognito-idp", "rds", "eks", ""]
         config["regions"] = [region]  # an emulator has no global partition: IAM answers in the region
         config["endpoints"] = [{"region": region, "services": [{"service": s, "url": endpoint} for s in services]}]
     return config
@@ -277,7 +336,7 @@ def command(nuke: str, config: Path, region: str, *, real: bool) -> list[str]:
 # What may never be deleted, checked on the dry run's list in plain Python (not
 # through aws-nuke's filters): a protected name anywhere in the object's name or
 # properties, or an object outside the runner's scope.
-GUARD_WORDS = [BOOTSTRAP, TEST_INFRA_STORE, "cf-templates-", *ACCOUNT_ROLE_PATHS, *ACCOUNT_ROLES,
+GUARD_WORDS = [BOOTSTRAP, TEST_INFRA_STORE, "cf-templates-", GITHUB_OIDC, *ACCOUNT_ROLE_PATHS, *ACCOUNT_ROLES,
                *ACCOUNT_ROLE_PREFIXES]
 
 
@@ -314,8 +373,10 @@ def guard(item: Mapping[str, Any], running: Iterable[str] = ()) -> str | None:
         return "a key already scheduled for deletion"
     if item["type"] == "EC2SecurityGroup" and props.get("Name") == "default":
         return "a VPC's default security group (goes with its VPC)"
-    if item["type"] in NAME and policies.PREFIX not in props.get(NAME[item["type"]], ""):
-        return f"out of the runner's scope (no {policies.PREFIX!r} in its name)"
+    if item["type"] in NAME:  # a None property: the object's name as aws-nuke prints it (_keep)
+        named = item["name"] if NAME[item["type"]] is None else props.get(NAME[item["type"]], "")
+        if policies.PREFIX not in named:
+            return f"out of the runner's scope (no {policies.PREFIX!r} in its name)"
     if item["type"] in PATH and not props.get(PATH[item["type"]], "").startswith(policies.ROLE_PATH):
         return f"out of the runner's scope (not under {policies.ROLE_PATH})"
     if item["type"] not in TYPES:

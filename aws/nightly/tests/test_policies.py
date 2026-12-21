@@ -11,10 +11,13 @@ SECRET = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:buldoz-bootstrap/git
 
 
 def docs():
-    """The runner's two managed policies (one holds 6144 characters at most)."""
+    """The runner's managed policies (one holds 6144 characters at most)."""
     return [policies.runner_policy(account=ACCOUNT, region=REGION, secret_arn=SECRET,
                                    log_group="/buldoz/buldoz-nightly", ceiling_arn=CEILING),
-            policies.runner_infra_policy(account=ACCOUNT, region=REGION)]
+            policies.runner_infra_policy(account=ACCOUNT, region=REGION),
+            policies.runner_net_policy(account=ACCOUNT, region=REGION),
+            policies.runner_svc_policy(account=ACCOUNT, region=REGION),
+            policies.runner_edge_policy(account=ACCOUNT, region=REGION)]
 
 
 def doc():
@@ -53,8 +56,13 @@ def test_no_allow_grants_escalation_and_iam_writes_stay_under_the_test_path():
     assert not any(a in ("*", "iam:*") or a.endswith(":*") and a.startswith(("iam:", "sts:")) for a in allowed)
     for s in statements("Allow"):
         if any(a.startswith(IAM_WRITE) for a in actions(s)):
+            # roles, policies and instance profiles under the test path; OIDC providers
+            # have no path, so theirs is the name prefix (policies.py OidcProvidersUnderTest)
             assert all(r.startswith((f"arn:aws:iam::{ACCOUNT}:role/buldoz-test/",
-                                     f"arn:aws:iam::{ACCOUNT}:policy/buldoz-test/")) for r in resources(s)), s["Sid"]
+                                     f"arn:aws:iam::{ACCOUNT}:policy/buldoz-test/",
+                                     f"arn:aws:iam::{ACCOUNT}:instance-profile/buldoz-test/"))
+                       or r.startswith(f"arn:aws:iam::{ACCOUNT}:oidc-provider/") and policies.PREFIX in r
+                       for r in resources(s)), s["Sid"]
     denied = {a for s in statements("Deny") for a in actions(s)}
     assert set(policies.ESCALATION) <= denied
     assert {"iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary", "iam:CreateUser",
@@ -71,8 +79,10 @@ def test_test_roles_get_permissions_from_test_policies_only():
         "ArnNotLike": {"iam:PolicyARN": f"arn:aws:iam::{ACCOUNT}:policy/buldoz-test/*"}}
     assert by_sid["AttachNoInfrastructurePolicy"]["Condition"] == {
         "ArnLike": {"iam:PolicyARN": f"arn:aws:iam::{ACCOUNT}:policy/buldoz-test/buldoz-nightly-*"}}
-    assert by_sid["TestIamPassRole"]["Condition"] == {"StringEquals": {"iam:PassedToService": [
-        "codebuild.amazonaws.com", "scheduler.amazonaws.com", "lambda.amazonaws.com"]}}
+    assert by_sid["TestIamPassRole"]["Condition"] == {"StringEquals": {"iam:PassedToService": policies.PASSED_TO}}
+    assert set(policies.PASSED_TO) == {  # the services Phase A's types hand a test role to
+        "codebuild.amazonaws.com", "scheduler.amazonaws.com", "lambda.amazonaws.com",
+        "ec2.amazonaws.com", "ecs-tasks.amazonaws.com", "eks.amazonaws.com", "events.amazonaws.com"}
 
 
 def test_lambda_only_on_prefixed_functions_and_never_shared_with_an_account():
@@ -120,10 +130,17 @@ def test_roles_only_under_the_test_path_and_names_under_the_prefix():
 
 
 def test_every_wildcard_resource_allow_is_read_only_or_region_bound():
+    """One exception, pinned here so nothing joins it quietly: GlobalCreates, the creates
+    of the two global services (exempt from the ceiling's ThisRegionOnly) that take no
+    resource ARN; what they make is reachable only through account-scoped statements."""
     for s in statements("Allow"):
-        if s["Resource"] == "*" and "Condition" not in s:
+        if s["Resource"] == "*" and "Condition" not in s and s["Sid"] != "GlobalCreates":
             assert all(a.split(":")[1].startswith(("Get", "List", "Describe", "View", "BatchGet"))
                        for a in actions(s)), s["Sid"]
+    creates = {s["Sid"]: s for s in statements("Allow")}["GlobalCreates"]
+    assert set(creates["Action"]) == set(policies.GLOBAL_CREATES)
+    assert all(a.split(":")[0] in ("route53", "cloudfront") and a.split(":")[1].startswith("Create")
+               for a in policies.GLOBAL_CREATES)
 
 
 def test_trust_is_bound_to_the_account():
@@ -178,6 +195,91 @@ def test_roles_the_tests_create_carry_the_ceiling():
     bounded = {s["Sid"]: s for s in doc()["Statement"]}["TestRolesBounded"]
     assert bounded["Effect"] == "Deny" and bounded["Action"] == "iam:CreateRole"
     assert bounded["Condition"] == {"StringNotEquals": {"iam:PermissionsBoundary": CEILING}}
+
+
+# ---- Phase A (policies.py: runner_net_policy, runner_svc_policy, runner_edge_policy)
+
+# every Phase A service (plan § Phase A, batches A1-A5) and a write that proves it
+PHASE_A_WRITES = {
+    "ec2": "ec2:CreateInternetGateway", "autoscaling": "autoscaling:CreateAutoScalingGroup",
+    "elasticloadbalancing": "elasticloadbalancing:CreateLoadBalancer", "iam": "iam:CreateInstanceProfile",
+    "kms": "kms:CreateAlias", "ssm": "ssm:PutParameter", "sns": "sns:Subscribe", "events": "events:PutRule",
+    "cloudwatch": "cloudwatch:PutMetricAlarm", "ecr": "ecr:CreateRepository", "dynamodb": "dynamodb:CreateTable",
+    "ecs": "ecs:CreateCluster", "apigateway": "apigateway:POST", "route53": "route53:CreateHostedZone",
+    "acm": "acm:RequestCertificate", "cloudfront": "cloudfront:CreateDistribution",
+    "cognito-idp": "cognito-idp:CreateUserPool", "rds": "rds:CreateDBInstance", "eks": "eks:CreateCluster",
+}
+
+
+def test_every_phase_a_service_is_present():
+    allowed = {a for s in statements("Allow") for a in actions(s)}
+    for service, action in PHASE_A_WRITES.items():
+        assert action in allowed, service
+    # and the EC2 networking, instance and NAT families in full
+    for group in (policies.EC2_NETWORKING_UNDER_TEST, policies.EC2_INSTANCES_UNDER_TEST,
+                  policies.NAT_GATEWAYS_UNDER_TEST):
+        assert set(group) <= allowed
+
+
+def test_phase_a_writes_are_scoped():
+    """Every Phase A write statement is bounded: by the test prefix or path where the ARN
+    carries a name, by the account's generated-id ARNs otherwise, by the region when the
+    action takes no resource (REGIONAL_CREATES and all of EC2); GlobalCreates alone is
+    neither, pinned by test_every_wildcard_resource_allow_is_read_only_or_region_bound."""
+    reads = ("Get", "List", "Describe", "View", "BatchGet")
+    account_scoped = {  # generated ids: the account (and region, when the ARN has one)
+        "ZonesUnderTest", "CertificatesUnderTest", "CloudFrontUnderTest", "CognitoUnderTest", "ApisUnderTest"}
+    phase_a = [s for d in docs()[2:] for s in d["Statement"] if s["Effect"] == "Allow"]
+    for s in phase_a:
+        if all(a.split(":")[1].startswith(reads) for a in actions(s)) or s["Sid"] == "GlobalCreates":
+            continue
+        if s["Resource"] == "*":
+            assert s.get("Condition", {}).get("StringEquals", {}).get("aws:RequestedRegion") == REGION, s["Sid"]
+        elif s["Sid"] in account_scoped:
+            # route53 and apigateway ARNs carry no account id: the ARN only reaches this
+            # account's objects (and the region, where the ARN has one)
+            assert all(ACCOUNT in r or r.startswith((f"arn:aws:apigateway:{REGION}::/", "arn:aws:route53:::"))
+                       for r in resources(s)), s["Sid"]
+        elif "Condition" not in s:
+            # kms key/*: an alias's target key has no name (keys are region-bound anyway);
+            # RDS pg/og:default*: CreateDBInstance also checks the default groups
+            assert all("bdzt" in r or "/buldoz-test/" in r
+                       or r in (f"arn:aws:kms:{REGION}:{ACCOUNT}:key/*",
+                                f"arn:aws:rds:{REGION}:{ACCOUNT}:pg:default*",
+                                f"arn:aws:rds:{REGION}:{ACCOUNT}:og:default*")
+                       for r in resources(s)), s["Sid"]
+
+
+def test_phase_a_leaves_sharing_and_values_out():
+    """What NoSharing closes elsewhere stays out here: no repository or REST API resource
+    policy; secret values stay unreadable, and parameter values only under the prefix."""
+    allowed = {a for s in statements("Allow") for a in actions(s)}
+    assert not allowed & {"ecr:SetRepositoryPolicy", "ecr:DeleteRepositoryPolicy", "apigateway:UpdateRestApiPolicy",
+                          "dynamodb:PutResourcePolicy", "route53:AssociateVPCWithHostedZone",
+                          "ec2:AcceptAddressTransfer", "kms:CreateGrant", "iam:CreateServiceLinkedRole"}
+    by_sid = {s["Sid"]: s for s in doc()["Statement"]}
+    for action in ("ssm:GetParameter", "ssm:GetParameters"):
+        granting = [s for s in statements("Allow") if action in actions(s)]
+        assert [s["Sid"] for s in granting] == ["ParametersUnderTest"]
+    assert by_sid["ParametersUnderTest"]["Resource"].endswith(f"parameter/*{policies.PREFIX}*")
+
+
+def test_phase_a_name_scoping_follows_the_arns():
+    """Spot checks of the ARN shapes the scoping rests on (the Service Authorization
+    Reference of 12-21): ELBv2 and ECS ARNs all carry a name, an ASG's its own, aliases
+    and keys both checked by kms:CreateAlias, instance profiles under the test path."""
+    by_sid = {s["Sid"]: s for s in doc()["Statement"]}
+    assert by_sid["ElbUnderTest"]["Resource"] == f"arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:*bdzt*"
+    assert by_sid["EcsUnderTest"]["Resource"] == f"arn:aws:ecs:{REGION}:{ACCOUNT}:*bdzt*"
+    assert by_sid["AutoScalingUnderTest"]["Resource"].endswith(":autoScalingGroupName/*bdzt*")
+    assert by_sid["AliasesUnderTest"]["Resource"] == [f"arn:aws:kms:{REGION}:{ACCOUNT}:alias/*bdzt*",
+                                                      f"arn:aws:kms:{REGION}:{ACCOUNT}:key/*"]
+    assert by_sid["InstanceProfilesUnderTest"]["Resource"] == f"arn:aws:iam::{ACCOUNT}:instance-profile/buldoz-test/*"
+    assert by_sid["OidcProvidersUnderTest"]["Resource"] == f"arn:aws:iam::{ACCOUNT}:oidc-provider/*bdzt*"
+    assert by_sid["RdsUnderTest"]["Resource"][:2] == [f"arn:aws:rds:{REGION}:{ACCOUNT}:db:*bdzt*",
+                                                      f"arn:aws:rds:{REGION}:{ACCOUNT}:subgrp:*bdzt*"]
+    assert by_sid["RegionalCreates"]["Condition"] == {"StringEquals": {"aws:RequestedRegion": REGION}}
+    assert set(by_sid["RegionalCreates"]["Action"]) == set(policies.REGIONAL_CREATES)
 
 
 def test_the_scheduler_only_starts_the_deploy():

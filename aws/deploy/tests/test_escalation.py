@@ -36,6 +36,7 @@ DEPLOY_PROJECT = f"arn:aws:codebuild:{REGION}:{ACCOUNT}:project/{policies.DEPLOY
 DEPLOY_SCHEDULE = f"arn:aws:scheduler:{REGION}:{ACCOUNT}:schedule/default/{policies.DEPLOY_SCHEDULE}"
 LOG_GROUP = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{policies.LOG_GROUP}"
 RUNNER_POLICY = f"{IAM}:policy/buldoz-test/{policies.RUNNER_POLICIES[0]}"
+STARTER = f"{IAM}:role/buldoz-bootstrap-batch-starter"
 
 
 class _Cfn(yaml.SafeLoader):
@@ -156,7 +157,19 @@ def runner(ceiling) -> Principal:
     return Principal(RUNNER, [
         policies.runner_policy(account=ACCOUNT, region=REGION, secret_arn=SECRET, log_group=policies.LOG_GROUP,
                                ceiling_arn=CEILING_ARN),
-        policies.runner_infra_policy(account=ACCOUNT, region=REGION)], ceiling)
+        policies.runner_infra_policy(account=ACCOUNT, region=REGION),
+        policies.runner_net_policy(account=ACCOUNT, region=REGION),
+        policies.runner_svc_policy(account=ACCOUNT, region=REGION),
+        policies.runner_edge_policy(account=ACCOUNT, region=REGION)], ceiling)
+
+
+@pytest.fixture(scope="module")
+def starter(template) -> Principal:
+    """The batch starter (bootstrap.cfn.yaml BatchStarterRole): assumed by the buldoz-aws
+    label workflow through GitHub OIDC, not bounded by the ceiling, one job."""
+    (policy,) = template["Resources"]["BatchStarterRole"]["Properties"]["Policies"]
+    assert "${" not in json.dumps(resolve(policy)) and "<" not in json.dumps(resolve(policy))
+    return Principal(STARTER, [policy["PolicyDocument"]])
 
 
 @pytest.fixture(scope="module")
@@ -207,10 +220,20 @@ ATTACKS = [
     ("codebuild:UpdateProject", NIGHTLY, {}),
     ("logs:DeleteLogGroup", LOG_GROUP, {}),
     ("iam:UpdateAssumeRolePolicy", TEST_ROLE, {}),  # open a test role to another account later
-    ("s3:PutBucketPolicy", "arn:aws:s3:::bdzt-bucket", {}),
+    # the decided ceiling items (Phase A) open bdzt* buckets and user/buldoz-test/ only:
+    ("s3:PutBucketPolicy", f"arn:aws:s3:::buldoz-bootstrap-state-{ACCOUNT}", {}),
+    ("s3:PutBucketPolicy", "arn:aws:s3:::someones-bucket", {}),
+    ("iam:CreateUser", f"{IAM}:user/bdzt-free", {}),  # outside the test path
+    ("iam:CreateAccessKey", f"{IAM}:user/buldoz-test/bdzt-u", {}),  # a credential, even there
+    ("iam:CreateLoginProfile", f"{IAM}:user/buldoz-test/bdzt-u", {}),
     ("kms:PutKeyPolicy", f"arn:aws:kms:{REGION}:{ACCOUNT}:key/k", {}),
     ("kms:CreateGrant", f"arn:aws:kms:{REGION}:{ACCOUNT}:key/k", {}),  # a grant not made by Lambda
     ("lambda:AddPermission", f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:bdzt-f", {"lambda:Principal": "210987654321"}),
+    # the batch starter (bootstrap): nothing bounded assumes, re-trusts or passes it
+    ("sts:AssumeRole", STARTER, {}),
+    ("iam:UpdateAssumeRolePolicy", STARTER, {}),
+    ("iam:PutRolePolicy", STARTER, {}),
+    ("iam:PassRole", STARTER, {"iam:PassedToService": "codebuild.amazonaws.com"}),
 ]
 
 
@@ -250,6 +273,61 @@ def test_the_bounded_roles_still_do_their_work(runner, test_role, scheduler):
                          **{"kms:ViaService": f"lambda.{REGION}.amazonaws.com"})
     assert not runner.may("sqs:CreateQueue", f"arn:aws:sqs:eu-west-1:{ACCOUNT}:bdzt-q",
                           **{"aws:RequestedRegion": "eu-west-1"})
+
+
+def test_the_phase_a_permissions_do_their_work_and_no_more(runner, test_role):
+    """The new documents (policies.py runner_net/svc/edge_policy) against the ceiling."""
+    assert runner.may("ec2:CreateInternetGateway") and runner.may("ec2:RunInstances")
+    assert not runner.may("ec2:CreateInternetGateway", **{"aws:RequestedRegion": "eu-west-1"})
+    assert runner.may("dynamodb:CreateTable", f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/bdzt-t")
+    assert not runner.may("dynamodb:CreateTable", f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/other")
+    assert runner.may("elasticloadbalancing:CreateLoadBalancer",
+                      f"arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:loadbalancer/app/bdzt-alb/0f1e2d")
+    assert runner.may("iam:CreateInstanceProfile", f"{IAM}:instance-profile/buldoz-test/bdzt-p")
+    assert not runner.may("iam:CreateInstanceProfile", f"{IAM}:instance-profile/other")  # ceiling and own scope
+    assert runner.may("iam:PassRole", ROLE + "bdzt-node", **{"iam:PassedToService": "eks.amazonaws.com"})
+    assert runner.may("events:PutRule", f"arn:aws:events:{REGION}:{ACCOUNT}:rule/bdzt-r")
+    assert runner.may("route53:CreateHostedZone") and runner.may("cloudfront:CreateDistribution")
+    assert runner.may("eks:CreateCluster") and not runner.may("eks:CreateCluster",
+                                                              **{"aws:RequestedRegion": "us-east-1"})
+    assert runner.may("apigateway:POST", f"arn:aws:apigateway:{REGION}::/restapis")
+    # parameter values only under the prefix; secret values never (test_policies pins both)
+    assert runner.may("ssm:GetParameter", f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/bdzt-p")
+    assert not runner.may("ssm:GetParameter", f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/other")
+    # the ceiling's IamWritesUnderTestPathOnly still denies OIDC providers (no path):
+    # the known Phase A gap, policies.py OidcProvidersUnderTest; a ceiling row would lift it
+    assert not runner.may("iam:CreateOpenIDConnectProvider", f"{IAM}:oidc-provider/bdzt-issuer.example.com")
+    # a test role reaches no further than the runner where it matters
+    assert not test_role.may("ecs:UpdateService", f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/bdzt-c/svc",
+                             **{"aws:RequestedRegion": "eu-west-1"})
+
+
+def test_the_decided_ceiling_items_open_exactly_the_two_types(runner, test_role):
+    """Phase A's bootstrap change: a test role (any policy, the ceiling as boundary) may
+    now put a bucket policy on bdzt* buckets and create users under /buldoz-test/, and
+    nothing else moved; the runner's own documents still deny both (until A6)."""
+    assert test_role.may("s3:PutBucketPolicy", "arn:aws:s3:::bdzt-bucket")
+    assert test_role.may("s3:DeleteBucketPolicy", "arn:aws:s3:::bdzt-bucket")
+    assert not test_role.may("s3:PutBucketPolicy", f"arn:aws:s3:::buldoz-bootstrap-state-{ACCOUNT}")
+    assert not test_role.may("s3:PutBucketAcl", "arn:aws:s3:::bdzt-bucket")  # NoSharing holds
+    assert test_role.may("iam:CreateUser", f"{IAM}:user/buldoz-test/bdzt-u")
+    assert test_role.may("iam:DeleteUser", f"{IAM}:user/buldoz-test/bdzt-u")
+    assert not test_role.may("iam:CreateUser", f"{IAM}:user/bdzt-u")
+    assert not test_role.may("iam:CreateAccessKey", f"{IAM}:user/buldoz-test/bdzt-u")
+    assert not runner.may("s3:PutBucketPolicy", "arn:aws:s3:::bdzt-bucket")  # NoBucketExposure
+    assert not runner.may("iam:CreateUser", f"{IAM}:user/buldoz-test/bdzt-u")  # ESCALATION
+
+
+def test_the_batch_starter_only_starts_the_nightly(starter):
+    """Decided item 3: the buldoz-aws label workflow's role starts (and watches) the
+    nightly project on a pull request's head, and can do nothing else."""
+    assert starter.may("codebuild:StartBuild", NIGHTLY)
+    assert starter.may("codebuild:BatchGetBuilds", NIGHTLY)
+    assert not starter.may("codebuild:StartBuild", DEPLOY_PROJECT)
+    assert not starter.may("codebuild:UpdateProject", NIGHTLY)
+    assert not starter.may("secretsmanager:GetSecretValue", SECRET)
+    assert not starter.may("iam:PassRole", RUNNER, **{"iam:PassedToService": "codebuild.amazonaws.com"})
+    assert not starter.may("s3:GetObject", f"arn:aws:s3:::buldoz-bootstrap-state-{ACCOUNT}/state")
 
 
 def test_the_deploy_role_still_manages_test_infra(deploy):

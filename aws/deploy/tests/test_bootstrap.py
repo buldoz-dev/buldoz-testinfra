@@ -156,7 +156,8 @@ def test_state_bucket(template):
 def test_every_bootstrap_name_carries_the_prefix(template):
     names = {
         "StateBucket": "BucketName", "Ceiling": "ManagedPolicyName", "DeployRole": "RoleName",
-        "DeployLogs": "LogGroupName", "DeployProject": "Name", "GitHubAppSecret": "Name"}
+        "DeployLogs": "LogGroupName", "DeployProject": "Name", "GitHubAppSecret": "Name",
+        "BatchStarterRole": "RoleName"}
     for logical, key in names.items():
         name = sub(template["Resources"][logical]["Properties"][key])
         assert name.lstrip("/").removeprefix("buldoz/").startswith("buldoz-bootstrap"), (logical, name)
@@ -185,14 +186,61 @@ def test_ceiling_allows_broadly_and_denies_the_limits(ceiling):
     iam = ceiling["IamWritesUnderTestPathOnly"]
     assert {"iam:Create*", "iam:Put*", "iam:Attach*", "iam:Update*", "iam:PassRole"} <= set(iam["Action"])
     assert [sub(r).rsplit(":", 1)[-1] for r in iam["NotResource"]] == [
-        "role/buldoz-test/*", "policy/buldoz-test/*", "instance-profile/buldoz-test/*"]
+        "role/buldoz-test/*", "policy/buldoz-test/*", "instance-profile/buldoz-test/*", "user/buldoz-test/*"]
 
-    assert {"iam:CreateUser", "iam:CreateAccessKey", "iam:CreateLoginProfile"} <= set(
+    assert {"iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile",
+            "iam:CreateServiceSpecificCredential", "iam:UploadSSHPublicKey"} <= set(
         ceiling["NoUsersNorKeys"]["Action"])
     assert "iam:DeleteRolePermissionsBoundary" in ceiling["BoundariesStay"]["Action"]
     only = ceiling["OnlyThisBoundary"]
     assert "iam:PutRolePermissionsBoundary" in only["Action"]
     assert sub(only["Condition"]["StringNotEquals"]["iam:PermissionsBoundary"]).endswith(f":policy/{CEILING_NAME}")
+
+
+def test_the_decided_ceiling_items_open_the_two_types_and_nothing_else(ceiling):
+    """Phase A (buldoz-aws docs/plan/aws-coverage.md § Decided, 12-19): s3:PutBucketPolicy
+    on bdzt* test buckets only, IAM users under /buldoz-test/ only; a user still gets no
+    credential of any kind, and every other NoSharing action stays denied everywhere."""
+    assert "s3:PutBucketPolicy" not in ceiling["NoSharing"]["Action"]
+    assert {"s3:PutBucketAcl", "kms:PutKeyPolicy", "sns:AddPermission", "sqs:AddPermission",
+            "iam:UpdateAssumeRolePolicy", "ram:*"} <= set(ceiling["NoSharing"]["Action"])
+    buckets = ceiling["BucketPoliciesOnTestBucketsOnly"]
+    assert buckets["Effect"] == "Deny" and set(buckets["Action"]) == {"s3:PutBucketPolicy", "s3:DeleteBucketPolicy"}
+    assert sub(buckets["NotResource"]).endswith(":s3:::bdzt*")
+
+    assert "iam:CreateUser" not in ceiling["NoUsersNorKeys"]["Action"]
+    users = ceiling["UsersUnderTestPathOnly"]
+    assert users["Effect"] == "Deny" and users["Action"] == "iam:CreateUser"
+    assert sub(users["NotResource"]).endswith(":user/buldoz-test/*")
+
+
+def test_the_batch_starter_only_starts_the_nightly(template):
+    """Decided item 3 (aws-coverage.md): a buldoz-aws pull-request label starts the batch
+    build. The starter lives in the bootstrap because the ceiling's HandsOffTestInfra
+    denies every bounded role codebuild:StartBuild on buldoz-nightly-*; its trust is the
+    GitHub OIDC provider, pinned to buldoz-aws's "real-aws" environment, and its one
+    write is starting the nightly project."""
+    provider = template["Resources"]["GitHubOIDCProvider"]["Properties"]
+    assert provider["Url"] == "https://token.actions.githubusercontent.com"
+    assert provider["ClientIdList"] == ["sts.amazonaws.com"]
+
+    role = template["Resources"]["BatchStarterRole"]["Properties"]
+    assert role["RoleName"] == "buldoz-bootstrap-batch-starter"  # under both hands-off denies
+    (trust,) = role["AssumeRolePolicyDocument"]["Statement"]
+    assert trust["Principal"] == {"Federated": {"Ref": "GitHubOIDCProvider"}}
+    assert trust["Action"] == "sts:AssumeRoleWithWebIdentity"
+    condition = trust["Condition"]["StringEquals"]
+    assert condition["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
+    assert sub(condition["token.actions.githubusercontent.com:sub"]) == \
+        "repo:${GitHubOwner}/${ProviderRepo}:environment:real-aws"
+    (policy,) = role["Policies"]
+    for statement in policy["PolicyDocument"]["Statement"]:
+        assert statement["Effect"] == "Allow"
+        assert sub(statement["Resource"]).endswith(":project/buldoz-nightly-aws")
+    actions = {a for s in policy["PolicyDocument"]["Statement"] for a in as_list(s["Action"])}
+    assert actions == {"codebuild:StartBuild", "codebuild:BatchGetBuilds", "codebuild:ListBuildsForProject"}
+    assert "PermissionsBoundary" not in role  # like the deploy role: its policy is the whole reach
+    assert "BatchStarterRoleArn" in template["Outputs"]
 
 
 def _bootstrap_resources(statement: dict[str, Any]) -> set[str]:
