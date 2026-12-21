@@ -232,7 +232,9 @@ def test_the_batch_starter_only_starts_the_nightly(template):
     condition = trust["Condition"]["StringEquals"]
     assert condition["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
     assert sub(condition["token.actions.githubusercontent.com:sub"]) == \
-        "repo:${GitHubOwner}/${ProviderRepo}:environment:real-aws"
+        "${ProviderOidcSubject}:environment:real-aws"
+    default = template["Parameters"]["ProviderOidcSubject"]["Default"]
+    assert default.startswith("repo:buldoz-dev@") and "/buldoz-aws@" in default  # immutable form
     (policy,) = role["Policies"]
     for statement in policy["PolicyDocument"]["Statement"]:
         assert statement["Effect"] == "Allow"
