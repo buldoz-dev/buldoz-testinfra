@@ -1,0 +1,723 @@
+{
+  "//": "generated runner allows (M7.5): aws/generated.py --write, from the buldoz-aws checkout's environment; do not edit by hand",
+  "meta": {
+    "mappings": "bf8d8b5fc2d62f696dee89f4ec8fbd1e11d0a2241d7db514c584eec6a2c70403",
+    "service_reference": "55873c6afb5852add95ffb90e830dca3596f660f7b3f8569973954169cc4da0b",
+    "account": "111111111111",
+    "region": "zz-sentinel-1"
+  },
+  "documents": [
+    {
+      "name": "buldoz-nightly-runner-gen-1",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "AllBudgets1",
+            "Effect": "Allow",
+            "Action": [
+              "budgets:ListTagsForResource",
+              "budgets:ModifyBudget",
+              "budgets:TagResource",
+              "budgets:UntagResource",
+              "budgets:ViewBudget"
+            ],
+            "Resource": "arn:aws:budgets::111111111111:budget/*bdzt*"
+          },
+          {
+            "Sid": "AllBudgets2",
+            "Effect": "Allow",
+            "Action": [
+              "budgets:ListTagsForResource",
+              "budgets:ViewBudget"
+            ],
+            "Resource": "arn:aws:budgets::111111111111:budget/*"
+          },
+          {
+            "Sid": "AllCodebuild1",
+            "Effect": "Allow",
+            "Action": "codebuild:BatchGetProjects",
+            "Resource": "arn:aws:codebuild:zz-sentinel-1:111111111111:project/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllCodebuild2",
+            "Effect": "Allow",
+            "Action": [
+              "codebuild:BatchGetProjects",
+              "codebuild:CreateProject",
+              "codebuild:DeleteProject",
+              "codebuild:UpdateProject"
+            ],
+            "Resource": "arn:aws:codebuild:zz-sentinel-1:111111111111:project/*bdzt*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllEc21",
+            "Effect": "Allow",
+            "Action": [
+              "ec2:AuthorizeSecurityGroupIngress",
+              "ec2:CreateSecurityGroup",
+              "ec2:CreateTags",
+              "ec2:DeleteSecurityGroup",
+              "ec2:DeleteTags",
+              "ec2:ModifySecurityGroupRules",
+              "ec2:RevokeSecurityGroupIngress"
+            ],
+            "Resource": "arn:aws:ec2:zz-sentinel-1:111111111111:security-group/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllEc22",
+            "Effect": "Allow",
+            "Action": [
+              "ec2:AuthorizeSecurityGroupIngress",
+              "ec2:ModifySecurityGroupRules"
+            ],
+            "Resource": "arn:aws:ec2:zz-sentinel-1:111111111111:security-group-rule/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllEc23",
+            "Effect": "Allow",
+            "Action": [
+              "ec2:CreateSecurityGroup",
+              "ec2:CreateSubnet",
+              "ec2:CreateTags",
+              "ec2:CreateVpc",
+              "ec2:DeleteTags",
+              "ec2:DeleteVpc",
+              "ec2:DescribeVpcAttribute",
+              "ec2:ModifyVpcAttribute"
+            ],
+            "Resource": "arn:aws:ec2:zz-sentinel-1:111111111111:vpc/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllEc24",
+            "Effect": "Allow",
+            "Action": [
+              "ec2:CreateSubnet",
+              "ec2:CreateTags",
+              "ec2:DeleteSubnet",
+              "ec2:DeleteTags",
+              "ec2:ModifySubnetAttribute"
+            ],
+            "Resource": "arn:aws:ec2:zz-sentinel-1:111111111111:subnet/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllEc25",
+            "Effect": "Allow",
+            "Action": "ec2:CreateTags",
+            "Resource": "arn:aws:ec2:zz-sentinel-1:111111111111:security-group/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ],
+                "ec2:CreateAction": [
+                  "CreateSecurityGroup"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllEc26",
+            "Effect": "Allow",
+            "Action": "ec2:CreateTags",
+            "Resource": "arn:aws:ec2:zz-sentinel-1:111111111111:subnet/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ],
+                "ec2:CreateAction": [
+                  "CreateSubnet"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllEc27",
+            "Effect": "Allow",
+            "Action": "ec2:CreateTags",
+            "Resource": "arn:aws:ec2:zz-sentinel-1:111111111111:vpc/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ],
+                "ec2:CreateAction": [
+                  "CreateVpc"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllIam1",
+            "Effect": "Allow",
+            "Action": [
+              "iam:AttachRolePolicy",
+              "iam:CreateRole",
+              "iam:DeleteRole",
+              "iam:DeleteRolePermissionsBoundary",
+              "iam:DeleteRolePolicy",
+              "iam:DetachRolePolicy",
+              "iam:GetRole",
+              "iam:GetRolePolicy",
+              "iam:ListAttachedRolePolicies",
+              "iam:ListRolePolicies",
+              "iam:ListRoleTags",
+              "iam:PutRolePermissionsBoundary",
+              "iam:PutRolePolicy",
+              "iam:TagRole",
+              "iam:UntagRole",
+              "iam:UpdateAssumeRolePolicy",
+              "iam:UpdateRole"
+            ],
+            "Resource": "arn:aws:iam::111111111111:role/buldoz-test/*bdzt*"
+          },
+          {
+            "Sid": "AllIam2",
+            "Effect": "Allow",
+            "Action": [
+              "iam:AttachRolePolicy",
+              "iam:DetachRolePolicy",
+              "iam:GetRole",
+              "iam:GetRolePolicy",
+              "iam:ListAttachedRolePolicies",
+              "iam:ListRolePolicies",
+              "iam:ListRoleTags"
+            ],
+            "Resource": "arn:aws:iam::111111111111:role/*"
+          },
+          {
+            "Sid": "AllIam3",
+            "Effect": "Allow",
+            "Action": [
+              "iam:CreatePolicy",
+              "iam:CreatePolicyVersion",
+              "iam:DeletePolicy",
+              "iam:DeletePolicyVersion",
+              "iam:GetPolicy",
+              "iam:GetPolicyVersion",
+              "iam:ListEntitiesForPolicy",
+              "iam:ListPolicyTags",
+              "iam:ListPolicyVersions",
+              "iam:TagPolicy",
+              "iam:UntagPolicy"
+            ],
+            "Resource": "arn:aws:iam::111111111111:policy/buldoz-test/*bdzt*"
+          },
+          {
+            "Sid": "AllIam4",
+            "Effect": "Allow",
+            "Action": "iam:DetachGroupPolicy",
+            "Resource": "arn:aws:iam::111111111111:group/*"
+          },
+          {
+            "Sid": "AllIam5",
+            "Effect": "Allow",
+            "Action": "iam:DetachUserPolicy",
+            "Resource": "arn:aws:iam::111111111111:user/*"
+          },
+          {
+            "Sid": "AllIam6",
+            "Effect": "Allow",
+            "Action": [
+              "iam:GetPolicy",
+              "iam:GetPolicyVersion",
+              "iam:ListEntitiesForPolicy",
+              "iam:ListPolicyTags"
+            ],
+            "Resource": "arn:aws:iam::111111111111:policy/*"
+          },
+          {
+            "Sid": "AllIam7",
+            "Effect": "Allow",
+            "Action": [
+              "iam:ListPolicies",
+              "iam:ListRoles"
+            ],
+            "Resource": "*"
+          },
+          {
+            "Sid": "AllIam8",
+            "Effect": "Allow",
+            "Action": "iam:PassRole",
+            "Resource": "arn:aws:iam::111111111111:role/*",
+            "Condition": {
+              "StringEquals": {
+                "iam:PassedToService": [
+                  "codebuild.amazonaws.com"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllIam9",
+            "Effect": "Allow",
+            "Action": "iam:PassRole",
+            "Resource": "arn:aws:iam::111111111111:role/*",
+            "Condition": {
+              "StringEquals": {
+                "iam:PassedToService": [
+                  "lambda.amazonaws.com"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllIam10",
+            "Effect": "Allow",
+            "Action": "iam:PassRole",
+            "Resource": "arn:aws:iam::111111111111:role/*",
+            "Condition": {
+              "StringEquals": {
+                "iam:PassedToService": [
+                  "scheduler.amazonaws.com"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllKms1",
+            "Effect": "Allow",
+            "Action": "kms:CreateGrant",
+            "Resource": "arn:aws:kms:zz-sentinel-1:111111111111:key/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ],
+                "kms:ViaService": [
+                  "lambda.zz-sentinel-1.amazonaws.com"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllKms2",
+            "Effect": "Allow",
+            "Action": [
+              "kms:DescribeKey",
+              "kms:DisableKey",
+              "kms:DisableKeyRotation",
+              "kms:EnableKey",
+              "kms:EnableKeyRotation",
+              "kms:GetKeyPolicy",
+              "kms:GetKeyRotationStatus",
+              "kms:ListResourceTags",
+              "kms:PutKeyPolicy",
+              "kms:ScheduleKeyDeletion",
+              "kms:TagResource",
+              "kms:UntagResource",
+              "kms:UpdateKeyDescription"
+            ],
+            "Resource": "arn:aws:kms:zz-sentinel-1:111111111111:key/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllLambda1",
+            "Effect": "Allow",
+            "Action": [
+              "lambda:AddPermission",
+              "lambda:GetFunction",
+              "lambda:GetPolicy",
+              "lambda:ListTags",
+              "lambda:RemovePermission"
+            ],
+            "Resource": "arn:aws:lambda:zz-sentinel-1:111111111111:function:*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "buldoz-nightly-runner-gen-2",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "AllLambda2",
+            "Effect": "Allow",
+            "Action": [
+              "lambda:CreateFunction",
+              "lambda:DeleteFunction",
+              "lambda:DeleteFunctionConcurrency",
+              "lambda:GetFunction",
+              "lambda:GetFunctionConfiguration",
+              "lambda:ListTags",
+              "lambda:PutFunctionConcurrency",
+              "lambda:TagResource",
+              "lambda:UntagResource",
+              "lambda:UpdateFunctionCode",
+              "lambda:UpdateFunctionConfiguration"
+            ],
+            "Resource": "arn:aws:lambda:zz-sentinel-1:111111111111:function:*bdzt*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllLambda3",
+            "Effect": "Allow",
+            "Action": [
+              "lambda:DeleteEventSourceMapping",
+              "lambda:GetEventSourceMapping",
+              "lambda:ListTags",
+              "lambda:TagResource",
+              "lambda:UntagResource",
+              "lambda:UpdateEventSourceMapping"
+            ],
+            "Resource": "arn:aws:lambda:zz-sentinel-1:111111111111:event-source-mapping:*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllLogs1",
+            "Effect": "Allow",
+            "Action": [
+              "logs:CreateLogGroup",
+              "logs:DeleteLogGroup",
+              "logs:DeleteRetentionPolicy",
+              "logs:ListTagsForResource",
+              "logs:PutRetentionPolicy",
+              "logs:TagLogGroup",
+              "logs:TagResource",
+              "logs:UntagResource"
+            ],
+            "Resource": "arn:aws:logs:zz-sentinel-1:111111111111:log-group:/buldoz/*bdzt*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllLogs2",
+            "Effect": "Allow",
+            "Action": "logs:ListTagsForResource",
+            "Resource": "arn:aws:logs:zz-sentinel-1:111111111111:log-group:*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllMulti1",
+            "Effect": "Allow",
+            "Action": [
+              "codebuild:ListProjects",
+              "ec2:DescribeSecurityGroupRules",
+              "ec2:DescribeSecurityGroups",
+              "ec2:DescribeSubnets",
+              "ec2:DescribeVpcs",
+              "kms:CreateKey",
+              "kms:ListKeys",
+              "lambda:CreateEventSourceMapping",
+              "lambda:ListEventSourceMappings",
+              "lambda:ListFunctions",
+              "logs:DescribeLogGroups",
+              "s3:ListAllMyBuckets",
+              "scheduler:ListSchedules",
+              "secretsmanager:ListSecrets",
+              "sns:ListTopics",
+              "sqs:ListQueues",
+              "tag:GetResources"
+            ],
+            "Resource": "*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllS31",
+            "Effect": "Allow",
+            "Action": [
+              "s3:CreateBucket",
+              "s3:DeleteBucket",
+              "s3:GetBucketCORS",
+              "s3:GetBucketObjectLockConfiguration",
+              "s3:GetBucketOwnershipControls",
+              "s3:GetBucketPublicAccessBlock",
+              "s3:GetBucketTagging",
+              "s3:GetBucketVersioning",
+              "s3:GetEncryptionConfiguration",
+              "s3:GetLifecycleConfiguration",
+              "s3:ListBucket",
+              "s3:ListBucketVersions",
+              "s3:PutBucketCORS",
+              "s3:PutBucketOwnershipControls",
+              "s3:PutBucketPublicAccessBlock",
+              "s3:PutBucketTagging",
+              "s3:PutBucketVersioning",
+              "s3:PutEncryptionConfiguration",
+              "s3:PutLifecycleConfiguration",
+              "s3:TagResource"
+            ],
+            "Resource": "arn:aws:s3:::*bdzt*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllS32",
+            "Effect": "Allow",
+            "Action": [
+              "s3:DeleteObject",
+              "s3:DeleteObjectVersion"
+            ],
+            "Resource": "arn:aws:s3:::*/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllS33",
+            "Effect": "Allow",
+            "Action": [
+              "s3:GetBucketCORS",
+              "s3:GetBucketObjectLockConfiguration",
+              "s3:GetBucketOwnershipControls",
+              "s3:GetBucketPublicAccessBlock",
+              "s3:GetBucketTagging",
+              "s3:GetBucketVersioning",
+              "s3:GetEncryptionConfiguration",
+              "s3:GetLifecycleConfiguration",
+              "s3:ListBucket"
+            ],
+            "Resource": "arn:aws:s3:::*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllScheduler1",
+            "Effect": "Allow",
+            "Action": [
+              "scheduler:CreateSchedule",
+              "scheduler:DeleteSchedule",
+              "scheduler:GetSchedule",
+              "scheduler:UpdateSchedule"
+            ],
+            "Resource": "arn:aws:scheduler:zz-sentinel-1:111111111111:schedule/default/*bdzt*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllScheduler2",
+            "Effect": "Allow",
+            "Action": "scheduler:GetSchedule",
+            "Resource": "arn:aws:scheduler:zz-sentinel-1:111111111111:schedule/*/*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllSecretsmanager1",
+            "Effect": "Allow",
+            "Action": [
+              "secretsmanager:CreateSecret",
+              "secretsmanager:DeleteSecret",
+              "secretsmanager:DescribeSecret",
+              "secretsmanager:TagResource",
+              "secretsmanager:UntagResource",
+              "secretsmanager:UpdateSecret"
+            ],
+            "Resource": "arn:aws:secretsmanager:zz-sentinel-1:111111111111:secret:ci/*bdzt*-*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllSecretsmanager2",
+            "Effect": "Allow",
+            "Action": "secretsmanager:DescribeSecret",
+            "Resource": "arn:aws:secretsmanager:zz-sentinel-1:111111111111:secret:*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllSns1",
+            "Effect": "Allow",
+            "Action": [
+              "sns:CreateTopic",
+              "sns:DeleteTopic",
+              "sns:GetTopicAttributes",
+              "sns:ListTagsForResource",
+              "sns:SetTopicAttributes",
+              "sns:TagResource",
+              "sns:UntagResource"
+            ],
+            "Resource": "arn:aws:sns:zz-sentinel-1:111111111111:*bdzt*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllSns2",
+            "Effect": "Allow",
+            "Action": [
+              "sns:GetTopicAttributes",
+              "sns:ListTagsForResource"
+            ],
+            "Resource": "arn:aws:sns:zz-sentinel-1:111111111111:*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllSqs1",
+            "Effect": "Allow",
+            "Action": [
+              "sqs:CreateQueue",
+              "sqs:DeleteQueue",
+              "sqs:GetQueueAttributes",
+              "sqs:ListQueueTags",
+              "sqs:SetQueueAttributes",
+              "sqs:TagQueue",
+              "sqs:UntagQueue"
+            ],
+            "Resource": "arn:aws:sqs:zz-sentinel-1:111111111111:*bdzt*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllSqs2",
+            "Effect": "Allow",
+            "Action": [
+              "sqs:GetQueueAttributes",
+              "sqs:GetQueueUrl",
+              "sqs:ListQueueTags"
+            ],
+            "Resource": "arn:aws:sqs:zz-sentinel-1:111111111111:*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "warnings": [
+    {
+      "code": "split",
+      "message": "phase -: 2 documents of at most 6144 characters"
+    }
+  ]
+}
