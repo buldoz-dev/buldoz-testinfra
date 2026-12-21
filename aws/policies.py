@@ -52,8 +52,14 @@ NIGHTLY_PROJECT = f"{INFRA}-aws"
 # the project said 60, then 90 (buldoz-aws docs/plan/m4-real-aws.md § third night).
 NIGHTLY_TIMEOUT_MINUTES = 90
 SCHEDULER_ROLE = f"{INFRA}-scheduler"  # the bootstrap's ceiling lets only this role start the deploy
-RUNNER_ROLE = f"{INFRA}-runner"  # the nightly project's role; its two managed policies:
-RUNNER_POLICIES = [RUNNER_ROLE, f"{INFRA}-runner-infra"]
+RUNNER_ROLE = f"{INFRA}-runner"  # the nightly project's role; its managed policies (6144 chars each):
+# runner_policy, runner_infra_policy (M4), then Phase A (buldoz-aws docs/plan/aws-coverage.md
+# § Permissions, split by service family): net = EC2 networking and compute, Auto Scaling,
+# ELBv2 (A1, A5); svc = IAM additions, KMS alias, SSM, SNS subscriptions, Events, CloudWatch,
+# ECR, DynamoDB, ECS, API Gateway (A2, A3); edge = Route 53, ACM, CloudFront, Cognito, RDS,
+# EKS (A4, A5).
+RUNNER_POLICIES = [RUNNER_ROLE, f"{INFRA}-runner-infra", f"{INFRA}-runner-net", f"{INFRA}-runner-svc",
+                   f"{INFRA}-runner-edge"]
 LOG_GROUP = f"/buldoz/{INFRA}"
 DEPLOY_SCHEDULE = f"{INFRA}-deploy"
 # every name test-infra gives (main.py), exactly: the janitor keeps these and nothing
@@ -135,8 +141,12 @@ TEST_PATH_ONLY = [
     "iam:CreatePolicy", "iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion",
     "iam:SetDefaultPolicyVersion", "iam:PassRole",
 ]
-# the infra types' roles (test_infra_types), and the functions' (test_lambda)
-PASSED_TO = ["codebuild.amazonaws.com", "scheduler.amazonaws.com", "lambda.amazonaws.com"]
+# the infra types' roles (test_infra_types), the functions' (test_lambda), and Phase A's:
+# EC2 instance profiles, ECS task and execution roles, EKS cluster and node roles, Events
+# rule targets. Not yet passed (no Phase A property serves them; add with the property):
+# monitoring.rds.amazonaws.com (RDS enhanced monitoring), cognito-idp SMS, apigateway logs.
+PASSED_TO = ["codebuild.amazonaws.com", "scheduler.amazonaws.com", "lambda.amazonaws.com",
+             "ec2.amazonaws.com", "ecs-tasks.amazonaws.com", "eks.amazonaws.com", "events.amazonaws.com"]
 # M4 infrastructure types (test_infra_types), on names carrying the prefix
 # (runner_infra_policy: one managed policy holds 6144 characters at most).
 LOG_GROUPS_UNDER_TEST = [
@@ -178,6 +188,248 @@ ESCALATION = [  # denied everywhere, test path included
     # a role would be opened to another account or to one of test-infra's (the ceiling's
     # NoSharing denies it too)
     "iam:UpdateAssumeRolePolicy",
+]
+
+# ---- Phase A (buldoz-aws docs/plan/aws-coverage.md § Phase A, batches A1-A5). Each list
+# is the type's CloudFormation handler permissions (the archive the draft generator reads),
+# minus what is unserved or denied by design; the comments say what was left out and why.
+# A6 (S3::BucketPolicy, IAM::User) is NOT here: the ceiling change (bootstrap.cfn.yaml,
+# BucketPoliciesOnTestBucketsOnly, UsersUnderTestPathOnly) lands first, the runner's own
+# allows (and lifting its NoBucketExposure/ESCALATION denies for them) come with that batch.
+
+# A1 networking + A1 keys/templates (AWS::EC2::InternetGateway, VPCGatewayAttachment,
+# RouteTable, Route, SubnetRouteTableAssociation, EIP, SecurityGroupEgress, VPCEndpoint,
+# KeyPair, LaunchTemplate): EC2 objects have generated ids, so the region bounds them like
+# EC2_TYPES_UNDER_TEST. Left out: ec2:AttachVpnGateway/DetachVpnGateway (no VPN gateways
+# under test), vpc-lattice:* and vpce:AllowMultiRegion (lattice associations and
+# multi-region endpoints unserved), ec2:AcceptAddressTransfer (a transfer shares an EIP
+# with another account), ssm:PutParameter/DeleteParameter of EC2::KeyPair (CloudFormation's
+# handler stores the private key in SSM; the mapping returns it from CreateKeyPair).
+EC2_NETWORKING_UNDER_TEST = [
+    "ec2:CreateInternetGateway", "ec2:DeleteInternetGateway", "ec2:AttachInternetGateway", "ec2:DetachInternetGateway",
+    "ec2:CreateRouteTable", "ec2:DeleteRouteTable", "ec2:CreateRoute", "ec2:ReplaceRoute", "ec2:DeleteRoute",
+    "ec2:AssociateRouteTable", "ec2:DisassociateRouteTable", "ec2:ReplaceRouteTableAssociation",
+    "ec2:AllocateAddress", "ec2:ReleaseAddress", "ec2:AssociateAddress", "ec2:DisassociateAddress",
+    "ec2:UpdateSecurityGroupRuleDescriptionsEgress",  # SecurityGroupEgress; the rest is Ec2UnderTest
+    "ec2:CreateVpcEndpoint", "ec2:ModifyVpcEndpoint", "ec2:DeleteVpcEndpoints",
+    "ec2:CreateKeyPair", "ec2:ImportKeyPair", "ec2:DeleteKeyPair",
+    "ec2:CreateLaunchTemplate", "ec2:CreateLaunchTemplateVersion", "ec2:ModifyLaunchTemplate",
+    "ec2:DeleteLaunchTemplate",
+]
+# A4 AWS::EC2::Instance, region-bound like the rest of EC2. Left out: ssm:*Association
+# (SSMAssociations unserved), iam:PassRole is TestIamPassRole (ec2.amazonaws.com).
+EC2_INSTANCES_UNDER_TEST = [
+    "ec2:RunInstances", "ec2:TerminateInstances", "ec2:StartInstances", "ec2:StopInstances",
+    "ec2:ModifyInstanceAttribute", "ec2:ModifyInstanceCreditSpecification", "ec2:ModifyInstanceMetadataOptions",
+    "ec2:ModifyInstanceMaintenanceOptions", "ec2:ModifyInstancePlacement", "ec2:ModifyPrivateDnsNameOptions",
+    "ec2:MonitorInstances", "ec2:UnmonitorInstances", "ec2:AttachVolume", "ec2:DetachVolume",
+    "ec2:AssociateIamInstanceProfile", "ec2:DisassociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation",
+]
+# A5 AWS::EC2::NatGateway.
+NAT_GATEWAYS_UNDER_TEST = [
+    "ec2:CreateNatGateway", "ec2:DeleteNatGateway", "ec2:AssociateNatGatewayAddress",
+    "ec2:DisassociateNatGatewayAddress", "ec2:AssignPrivateNatGatewayAddress", "ec2:UnassignPrivateNatGatewayAddress",
+]
+# A4 AWS::AutoScaling::AutoScalingGroup: the group's ARN carries its name, so the prefix
+# scopes it. Left out: Attach/DetachLoadBalancers (classic ELB unserved), autoscaling
+# notifications and cloudwatch:PutMetricAlarm of the handler (unserved properties).
+AUTO_SCALING_UNDER_TEST = [
+    "autoscaling:CreateAutoScalingGroup", "autoscaling:UpdateAutoScalingGroup", "autoscaling:DeleteAutoScalingGroup",
+    "autoscaling:CreateOrUpdateTags", "autoscaling:DeleteTags", "autoscaling:SetDesiredCapacity",
+    "autoscaling:EnableMetricsCollection", "autoscaling:DisableMetricsCollection",
+    "autoscaling:SuspendProcesses", "autoscaling:ResumeProcesses",
+    "autoscaling:PutLifecycleHook", "autoscaling:DeleteLifecycleHook",
+    "autoscaling:AttachLoadBalancerTargetGroups", "autoscaling:DetachLoadBalancerTargetGroups",
+    "autoscaling:AttachTrafficSources", "autoscaling:DetachTrafficSources",
+    "autoscaling:StartInstanceRefresh", "autoscaling:CancelInstanceRefresh",
+]
+# A5 AWS::ElasticLoadBalancingV2::{LoadBalancer,TargetGroup,Listener,ListenerRule}: every
+# ELBv2 ARN carries a name (a listener's and a rule's: their load balancer's), so one
+# prefix resource covers the four types. Left out: ModifyCapacityReservation, ModifyIpPools
+# (unserved), classic ELB entirely.
+ELB_UNDER_TEST = [
+    "elasticloadbalancing:CreateLoadBalancer", "elasticloadbalancing:DeleteLoadBalancer",
+    "elasticloadbalancing:SetSecurityGroups", "elasticloadbalancing:SetSubnets",
+    "elasticloadbalancing:SetIpAddressType", "elasticloadbalancing:ModifyLoadBalancerAttributes",
+    "elasticloadbalancing:CreateTargetGroup", "elasticloadbalancing:DeleteTargetGroup",
+    "elasticloadbalancing:ModifyTargetGroup", "elasticloadbalancing:ModifyTargetGroupAttributes",
+    "elasticloadbalancing:RegisterTargets", "elasticloadbalancing:DeregisterTargets",
+    "elasticloadbalancing:CreateListener", "elasticloadbalancing:DeleteListener",
+    "elasticloadbalancing:ModifyListener", "elasticloadbalancing:ModifyListenerAttributes",
+    "elasticloadbalancing:CreateRule", "elasticloadbalancing:DeleteRule", "elasticloadbalancing:ModifyRule",
+    "elasticloadbalancing:SetRulePriorities", "elasticloadbalancing:AddTags", "elasticloadbalancing:RemoveTags",
+]
+# A2 AWS::IAM::InstanceProfile, under the test path only (the ceiling's
+# IamWritesUnderTestPathOnly already lists instance-profile/buldoz-test/*).
+# AWS::IAM::RolePolicy is TEST_ROLE_POLICY_ACTIONS already.
+INSTANCE_PROFILES_UNDER_TEST = [
+    "iam:CreateInstanceProfile", "iam:DeleteInstanceProfile", "iam:AddRoleToInstanceProfile",
+    "iam:RemoveRoleFromInstanceProfile", "iam:TagInstanceProfile", "iam:UntagInstanceProfile",
+]
+# A2 AWS::IAM::OIDCProvider, on provider URLs carrying the prefix (an OIDC provider has no
+# path, so the URL is the only name to scope by; the samples use *bdzt* host names).
+# CAUTION: the ceiling's IamWritesUnderTestPathOnly denies every iam write outside
+# role/policy/instance-profile under /buldoz-test/, oidc-provider included, so these
+# writes stay dead until the owner adds oidc-provider/*bdzt* to that NotResource
+# (a third bootstrap row, not part of the decided change: flagged in the PR).
+OIDC_PROVIDERS_UNDER_TEST = [
+    "iam:CreateOpenIDConnectProvider", "iam:DeleteOpenIDConnectProvider",
+    "iam:AddClientIDToOpenIDConnectProvider", "iam:RemoveClientIDFromOpenIDConnectProvider",
+    "iam:UpdateOpenIDConnectProviderThumbprint", "iam:TagOpenIDConnectProvider", "iam:UntagOpenIDConnectProvider",
+]
+# A2 AWS::KMS::Alias on prefixed alias names; kms:CreateAlias and UpdateAlias also check
+# the target key, which has no name: every key of the region (KEYS_UNDER_TEST's bound).
+ALIASES_UNDER_TEST = ["kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias"]
+# A2 AWS::SSM::Parameter on prefixed names. GetParameter(s) here and not in the reads: a
+# SecureString's value comes back decrypted, so values stay readable for *bdzt* test
+# parameters only (they are the tests' own data; unlike Secrets Manager values, the read
+# is the type's own verify path).
+PARAMETERS_UNDER_TEST = [
+    "ssm:PutParameter", "ssm:DeleteParameter", "ssm:GetParameter", "ssm:GetParameters",
+    "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:ListTagsForResource",
+]
+# A2 AWS::SNS::Subscription: a subscription's ARN is its topic's plus a UUID, so the
+# topics' prefix resource covers it (no cross-account topic: the account is in the ARN).
+SUBSCRIPTIONS_UNDER_TEST = ["sns:Subscribe", "sns:Unsubscribe", "sns:SetSubscriptionAttributes"]
+# A2 AWS::Events::Rule on the default bus (rule/<name>), prefixed names; a custom-bus
+# rule's ARN (rule/<bus>/<name>) is covered when the bus name carries the prefix.
+EVENTS_RULES_UNDER_TEST = [
+    "events:PutRule", "events:DeleteRule", "events:EnableRule", "events:DisableRule",
+    "events:PutTargets", "events:RemoveTargets", "events:DescribeRule", "events:ListTargetsByRule",
+    "events:TagResource", "events:UntagResource", "events:ListTagsForResource",
+]
+# A2 AWS::CloudWatch::Alarm on prefixed names (alarm:<name>).
+ALARMS_UNDER_TEST = [
+    "cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms", "cloudwatch:EnableAlarmActions",
+    "cloudwatch:DisableAlarmActions", "cloudwatch:TagResource", "cloudwatch:UntagResource",
+    "cloudwatch:ListTagsForResource",
+]
+# A2 AWS::ECR::Repository on prefixed names. Left out: SetRepositoryPolicy and
+# DeleteRepositoryPolicy (a repository policy can open the repository to another account:
+# the same exposure the ceiling's NoSharing closes for buckets, keys and topics) and
+# kms:CreateGrant (a KMS-encrypted repository; GrantsOnlyThroughLambda denies the grant:
+# the samples use the default AES256 encryption).
+ECR_UNDER_TEST = [
+    "ecr:CreateRepository", "ecr:DeleteRepository", "ecr:PutImageScanningConfiguration",
+    "ecr:PutImageTagMutability", "ecr:PutLifecyclePolicy", "ecr:DeleteLifecyclePolicy",
+    "ecr:GetLifecyclePolicy", "ecr:GetRepositoryPolicy", "ecr:TagResource", "ecr:UntagResource",
+    "ecr:ListTagsForResource",
+]
+# A2 AWS::DynamoDB::Table on prefixed names (indexes and streams are table/<name>/...).
+# Left out: the data plane (Put/Get/Delete/Query/Scan: the import path, unserved), table
+# replicas (another region: the ceiling denies it), Kinesis streaming, kms grants,
+# resource policies (sharing) and iam:CreateServiceLinkedRole (the ceiling denies any iam
+# write outside the test path; the account's SLRs exist or are made by the owner once).
+DYNAMODB_UNDER_TEST = [
+    "dynamodb:CreateTable", "dynamodb:UpdateTable", "dynamodb:DeleteTable",
+    "dynamodb:UpdateTimeToLive", "dynamodb:UpdateContinuousBackups", "dynamodb:UpdateContributorInsights",
+    "dynamodb:TagResource", "dynamodb:UntagResource", "dynamodb:ListTagsOfResource",
+]
+# A3/A4 AWS::ECS::{Cluster,TaskDefinition,Service}: every ECS ARN carries a name (a
+# service's: its cluster's), so one prefix resource covers them; DeregisterTaskDefinition
+# takes no resource (ECS_LIFECYCLE, region-bound). iam:PassRole (task and execution
+# roles): TestIamPassRole, ecs-tasks.amazonaws.com. No account settings (account-wide).
+ECS_UNDER_TEST = [
+    "ecs:CreateCluster", "ecs:UpdateCluster", "ecs:UpdateClusterSettings", "ecs:PutClusterCapacityProviders",
+    "ecs:DeleteCluster", "ecs:RegisterTaskDefinition", "ecs:DeleteTaskDefinitions",
+    "ecs:CreateService", "ecs:UpdateService", "ecs:DeleteService",
+    "ecs:TagResource", "ecs:UntagResource", "ecs:ListTagsForResource",
+]
+ECS_LIFECYCLE = ["ecs:DeregisterTaskDefinition"]  # resource "*" in the Service Authorization Reference
+# A3 AWS::ApiGateway::{RestApi,Resource,Method,Deployment} and AWS::ApiGatewayV2::
+# {Api,Integration,Route,Stage}: one IAM action per HTTP verb, on path-shaped ARNs with
+# no account id and generated API ids, so the region and the paths (/restapis, /apis,
+# /tags) are the whole scope: the runner can touch every API of the test account's
+# region (there is none but the tests'). Left out: apigateway:UpdateRestApiPolicy (a
+# REST API resource policy can grant another account: NoSharing's exposure).
+APIGATEWAY_VERBS = ["apigateway:GET", "apigateway:POST", "apigateway:PATCH", "apigateway:PUT", "apigateway:DELETE"]
+# A4 AWS::Route53::{HostedZone,RecordSet}: zone ids are generated and route53 is global
+# (exempt from the ceiling's ThisRegionOnly), so hostedzone/* is the scope: every zone of
+# the dedicated account is a test zone but the delegated validation subdomain, which the
+# janitor's scope filter and guard keep (no prefix in its name). Left out: query logging,
+# zone VPC association and hosted-zone tier/features (unserved properties).
+ZONES_UNDER_TEST = [
+    "route53:DeleteHostedZone", "route53:UpdateHostedZoneComment", "route53:ChangeTagsForResource",
+    "route53:ChangeResourceRecordSets",
+]
+# A4 AWS::CertificateManager::Certificate: certificate ids are generated; acm is regional,
+# so certificate/* of the region and account is the scope. RequestCertificate takes no
+# resource: REGIONAL_CREATES. acm-pca is not under test (private CAs).
+CERTIFICATES_UNDER_TEST = [
+    "acm:DeleteCertificate", "acm:AddTagsToCertificate", "acm:RemoveTagsFromCertificate",
+    "acm:UpdateCertificateOptions", "acm:RenewCertificate",
+]
+# A4 AWS::CloudFront::{Distribution,OriginAccessControl}: ids are generated and the
+# service is global (exempt from ThisRegionOnly), so the account-scoped ARNs are the
+# scope. The creates take no resource: GLOBAL_CREATES. Left out: staging/continuous
+# deployment, connection groups and VPC origins (unserved properties).
+CLOUDFRONT_UNDER_TEST = [
+    "cloudfront:UpdateDistribution", "cloudfront:DeleteDistribution",
+    "cloudfront:TagResource", "cloudfront:UntagResource",
+    "cloudfront:UpdateOriginAccessControl", "cloudfront:DeleteOriginAccessControl",
+]
+# A4 AWS::Cognito::{UserPool,UserPoolClient}: pool ids are generated; userpool/* of the
+# region and account is the scope, and a client lives under its pool. CreateUserPool takes
+# no resource: REGIONAL_CREATES. Left out: iam:CreateServiceLinkedRole, kms (CustomSender
+# emails), secretsmanager (managed client secrets) and sns/PassRole (SMS): unserved.
+COGNITO_UNDER_TEST = [
+    "cognito-idp:UpdateUserPool", "cognito-idp:DeleteUserPool", "cognito-idp:SetUserPoolMfaConfig",
+    "cognito-idp:AddCustomAttributes", "cognito-idp:TagResource", "cognito-idp:UntagResource",
+    "cognito-idp:CreateUserPoolClient", "cognito-idp:UpdateUserPoolClient", "cognito-idp:DeleteUserPoolClient",
+]
+# A5 AWS::RDS::{DBInstance,DBSubnetGroup} on prefixed names; CreateDBInstance also checks
+# the subnet group and, when named, the parameter and option groups (the samples use the
+# defaults: pg:default*, og:default*). Left out: read replicas, snapshots and restores
+# (the samples skip the final snapshot; replace is Floci-only, plan § Decided (6)),
+# kms grants (default storage encryption key only) and iam:CreateServiceLinkedRole.
+RDS_UNDER_TEST = [
+    "rds:CreateDBInstance", "rds:ModifyDBInstance", "rds:DeleteDBInstance", "rds:RebootDBInstance",
+    "rds:CreateDBSubnetGroup", "rds:ModifyDBSubnetGroup", "rds:DeleteDBSubnetGroup",
+    "rds:AddTagsToResource", "rds:RemoveTagsFromResource",
+]
+# A5 AWS::EKS::{Cluster,Nodegroup} on prefixed names (cluster/<name>,
+# nodegroup/<cluster>/<name>/<uuid>). CreateCluster takes no resource: REGIONAL_CREATES.
+# The cluster and node roles go through TestIamPassRole (eks, ec2); nodegroups run
+# instances with EC2_INSTANCES_UNDER_TEST's region-bound actions. Left out: access
+# entries, addons, Fargate and identity provider configs (unserved properties).
+EKS_UNDER_TEST = [
+    "eks:UpdateClusterConfig", "eks:UpdateClusterVersion", "eks:DeleteCluster",
+    "eks:CreateNodegroup", "eks:UpdateNodegroupConfig", "eks:UpdateNodegroupVersion", "eks:DeleteNodegroup",
+    "eks:TagResource", "eks:UntagResource",
+]
+# Creates that take no resource ARN in the Service Authorization Reference. Regional
+# services get the region condition like EC2; route53 and cloudfront are global (the
+# ceiling's ThisRegionOnly exempts them), so their creates are the one wildcard-resource
+# allow without a condition (test_policies pins this list, nothing may join it quietly):
+# what they make is reachable only through the account- or zone-scoped statements above.
+REGIONAL_CREATES = ["acm:RequestCertificate", "cognito-idp:CreateUserPool", "eks:CreateCluster"]
+GLOBAL_CREATES = ["route53:CreateHostedZone", "cloudfront:CreateDistribution",
+                  "cloudfront:CreateDistributionWithTags", "cloudfront:CreateOriginAccessControl"]
+# Reads of the Phase A services (Get/List/Describe only, account- or region-wide: a list
+# reads every object of its type, READS' rule). NET_READS/SVC_READS/EDGE_READS go with
+# their family's policy; the janitor's listers (aws-nuke resources/*.go) use them too.
+NET_READS = ["autoscaling:Describe*", "elasticloadbalancing:Describe*"]
+SVC_READS = [
+    "iam:GetInstanceProfile", "iam:ListInstanceProfiles", "iam:GetOpenIDConnectProvider",
+    "iam:ListOpenIDConnectProviders", "iam:ListOpenIDConnectProviderTags",
+    "ssm:DescribeParameters", "ssm:ListTagsForResource", "sns:ListSubscriptions",
+    "sns:GetSubscriptionAttributes",  # a list reads every subscription (by_owner)
+    "events:ListRules", "events:DescribeRule", "events:ListTargetsByRule", "events:ListTagsForResource",
+    "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource",
+    "ecr:DescribeRepositories", "ecr:ListTagsForResource",
+    "dynamodb:ListTables", "dynamodb:Describe*", "dynamodb:ListTagsOfResource",
+    "ecs:List*", "ecs:Describe*",
+]
+EDGE_READS = [
+    "route53:ListHostedZones", "route53:GetHostedZone", "route53:GetChange", "route53:ListResourceRecordSets",
+    "route53:ListTagsForResource", "acm:ListCertificates", "acm:DescribeCertificate", "acm:ListTagsForCertificate",
+    "acm:GetCertificate", "cloudfront:ListDistributions", "cloudfront:GetDistribution",
+    "cloudfront:GetDistributionConfig", "cloudfront:ListTagsForResource", "cloudfront:ListOriginAccessControls",
+    "cloudfront:GetOriginAccessControl", "cognito-idp:ListUserPools", "cognito-idp:DescribeUserPool",
+    "cognito-idp:GetUserPoolMfaConfig", "cognito-idp:ListUserPoolClients", "cognito-idp:DescribeUserPoolClient",
+    "cognito-idp:ListTagsForResource", "rds:Describe*", "rds:ListTagsForResource",
+    "eks:ListClusters", "eks:DescribeCluster", "eks:ListNodegroups", "eks:DescribeNodegroup",
+    "eks:DescribeUpdate", "eks:ListUpdates",
 ]
 
 
@@ -269,6 +521,101 @@ def runner_infra_policy(*, account: str, region: str) -> dict[str, Any]:
             {"Sid": "AttachNoInfrastructurePolicy", "Effect": "Deny", "Resource": "*",
              "Action": "iam:AttachRolePolicy",
              "Condition": {"ArnLike": {"iam:PolicyARN": f"arn:aws:iam::{account}:policy{ROLE_PATH}{INFRA}-*"}}},
+        ],
+    }
+
+
+def runner_net_policy(*, account: str, region: str) -> dict[str, Any]:
+    """The runner's third document, Phase A's EC2 networking and compute (A1), NAT,
+    Auto Scaling and ELBv2 (A5): EC2 objects bounded by the region (generated ids,
+    like Ec2UnderTest), the rest by names carrying the prefix."""
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Sid": "NetRead", "Effect": "Allow", "Resource": "*", "Action": NET_READS},
+            {"Sid": "Ec2NetworkingUnderTest", "Effect": "Allow", "Resource": "*",
+             "Action": EC2_NETWORKING_UNDER_TEST, "Condition": _in_region(region)},
+            {"Sid": "Ec2InstancesUnderTest", "Effect": "Allow", "Resource": "*",
+             "Action": EC2_INSTANCES_UNDER_TEST, "Condition": _in_region(region)},
+            {"Sid": "NatGatewaysUnderTest", "Effect": "Allow", "Resource": "*",
+             "Action": NAT_GATEWAYS_UNDER_TEST, "Condition": _in_region(region)},
+            {"Sid": "AutoScalingUnderTest", "Effect": "Allow", "Action": AUTO_SCALING_UNDER_TEST,
+             "Resource": f"arn:aws:autoscaling:{region}:{account}:autoScalingGroup:*:autoScalingGroupName/*{PREFIX}*"},
+            {"Sid": "ElbUnderTest", "Effect": "Allow", "Action": ELB_UNDER_TEST,
+             "Resource": f"arn:aws:elasticloadbalancing:{region}:{account}:*{PREFIX}*"},
+        ],
+    }
+
+
+def runner_svc_policy(*, account: str, region: str) -> dict[str, Any]:
+    """The runner's fourth document, Phase A's A2 and A3 services (IAM instance
+    profiles and OIDC providers, KMS aliases, SSM parameters, SNS subscriptions,
+    Events rules, CloudWatch alarms, ECR, DynamoDB, ECS, API Gateway v1+v2), on
+    names carrying the prefix (IAM: the test path) where the service has one."""
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Sid": "SvcRead", "Effect": "Allow", "Resource": "*", "Action": SVC_READS},
+            {"Sid": "InstanceProfilesUnderTest", "Effect": "Allow", "Action": INSTANCE_PROFILES_UNDER_TEST,
+             "Resource": f"arn:aws:iam::{account}:instance-profile{ROLE_PATH}*"},
+            {"Sid": "OidcProvidersUnderTest", "Effect": "Allow", "Action": OIDC_PROVIDERS_UNDER_TEST,
+             "Resource": f"arn:aws:iam::{account}:oidc-provider/*{PREFIX}*"},
+            {"Sid": "AliasesUnderTest", "Effect": "Allow", "Action": ALIASES_UNDER_TEST,
+             "Resource": [f"arn:aws:kms:{region}:{account}:alias/*{PREFIX}*",
+                          f"arn:aws:kms:{region}:{account}:key/*"]},  # keys have no name: the alias's target
+            {"Sid": "ParametersUnderTest", "Effect": "Allow", "Action": PARAMETERS_UNDER_TEST,
+             "Resource": f"arn:aws:ssm:{region}:{account}:parameter/*{PREFIX}*"},
+            {"Sid": "SubscriptionsUnderTest", "Effect": "Allow", "Action": SUBSCRIPTIONS_UNDER_TEST,
+             "Resource": f"arn:aws:sns:{region}:{account}:*{PREFIX}*"},
+            {"Sid": "RulesUnderTest", "Effect": "Allow", "Action": EVENTS_RULES_UNDER_TEST,
+             "Resource": f"arn:aws:events:{region}:{account}:rule/*{PREFIX}*"},
+            {"Sid": "AlarmsUnderTest", "Effect": "Allow", "Action": ALARMS_UNDER_TEST,
+             "Resource": f"arn:aws:cloudwatch:{region}:{account}:alarm:*{PREFIX}*"},
+            {"Sid": "RepositoriesUnderTest", "Effect": "Allow", "Action": ECR_UNDER_TEST,
+             "Resource": f"arn:aws:ecr:{region}:{account}:repository/*{PREFIX}*"},
+            {"Sid": "TablesUnderTest", "Effect": "Allow", "Action": DYNAMODB_UNDER_TEST,
+             "Resource": f"arn:aws:dynamodb:{region}:{account}:table/*{PREFIX}*"},
+            {"Sid": "EcsUnderTest", "Effect": "Allow", "Action": ECS_UNDER_TEST,
+             "Resource": f"arn:aws:ecs:{region}:{account}:*{PREFIX}*"},
+            {"Sid": "EcsTaskDefinitionLifecycle", "Effect": "Allow", "Resource": "*", "Action": ECS_LIFECYCLE,
+             "Condition": _in_region(region)},
+            # API ids are generated and the ARNs carry no account id: the paths are the scope
+            {"Sid": "ApisUnderTest", "Effect": "Allow", "Action": APIGATEWAY_VERBS,
+             "Resource": [f"arn:aws:apigateway:{region}::/restapis*", f"arn:aws:apigateway:{region}::/apis*",
+                          f"arn:aws:apigateway:{region}::/tags/*"]},
+        ],
+    }
+
+
+def runner_edge_policy(*, account: str, region: str) -> dict[str, Any]:
+    """The runner's fifth document, Phase A's A4 and A5 managed services (Route 53,
+    ACM, CloudFront, Cognito, RDS, EKS): names where the ARN has one (RDS, EKS),
+    the account's generated-id ARNs otherwise, the creates by region (or pinned by
+    the test, for the two global services: GLOBAL_CREATES)."""
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Sid": "EdgeRead", "Effect": "Allow", "Resource": "*", "Action": EDGE_READS},
+            {"Sid": "RegionalCreates", "Effect": "Allow", "Resource": "*", "Action": REGIONAL_CREATES,
+             "Condition": _in_region(region)},
+            {"Sid": "GlobalCreates", "Effect": "Allow", "Resource": "*", "Action": GLOBAL_CREATES},
+            {"Sid": "ZonesUnderTest", "Effect": "Allow", "Action": ZONES_UNDER_TEST,
+             "Resource": ["arn:aws:route53:::hostedzone/*", "arn:aws:route53:::change/*"]},
+            {"Sid": "CertificatesUnderTest", "Effect": "Allow", "Action": CERTIFICATES_UNDER_TEST,
+             "Resource": f"arn:aws:acm:{region}:{account}:certificate/*"},
+            {"Sid": "CloudFrontUnderTest", "Effect": "Allow", "Action": CLOUDFRONT_UNDER_TEST,
+             "Resource": [f"arn:aws:cloudfront::{account}:distribution/*",
+                          f"arn:aws:cloudfront::{account}:origin-access-control/*"]},
+            {"Sid": "CognitoUnderTest", "Effect": "Allow", "Action": COGNITO_UNDER_TEST,
+             "Resource": f"arn:aws:cognito-idp:{region}:{account}:userpool/*"},
+            {"Sid": "RdsUnderTest", "Effect": "Allow", "Action": RDS_UNDER_TEST,
+             "Resource": [f"arn:aws:rds:{region}:{account}:db:*{PREFIX}*",
+                          f"arn:aws:rds:{region}:{account}:subgrp:*{PREFIX}*",
+                          # CreateDBInstance also checks the (default) parameter and option groups
+                          f"arn:aws:rds:{region}:{account}:pg:default*",
+                          f"arn:aws:rds:{region}:{account}:og:default*"]},
+            {"Sid": "EksUnderTest", "Effect": "Allow", "Action": EKS_UNDER_TEST,
+             "Resource": f"arn:aws:eks:{region}:{account}:*{PREFIX}*"},
         ],
     }
 

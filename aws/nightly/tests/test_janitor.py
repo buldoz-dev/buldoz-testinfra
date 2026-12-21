@@ -106,9 +106,16 @@ PROTECTED = [
         VpcID="vpc-0a320093ae9384288"),
     obj("EC2SecurityGroup", "sg-03712588527d63736", ID="sg-03712588527d63736", Name="default"),
     obj("EC2SecurityGroup", "sg-05634d5718bcf27bc", ID="sg-05634d5718bcf27bc", Name="default"),  # a test VPC's
+    obj("EC2InternetGateway", "igw-0f0e8d7c6b5a49382", DefaultVPC="true", OwnerID=ACCOUNT),
+    obj("EC2InternetGatewayAttachment", "igw-0f0e8d7c6b5a49382 -> vpc-0a320093ae9384288", DefaultVPC="true"),
+    obj("EC2RouteTable", "rtb-07a65b43c21d09876", DefaultVPC="true", OwnerID=ACCOUNT,
+        vpcID="vpc-0a320093ae9384288"),
     obj("KMSKey", "08fa4d14-118d-46b7-8a61-0c1a7cd6b119", Manager="AWS", State="Enabled",
         Alias="alias/aws/secretsmanager"),
     obj("KMSKey", "8854763a-d713-44bb-88cb-3daea7ca2985", Manager="CUSTOMER", State="PendingDeletion"),
+    # the bootstrap's GitHub OIDC provider (bootstrap.cfn.yaml BatchStarterRole's trust)
+    obj("IAMOpenIDConnectProvider", f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com",
+        Arn=f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"),
 ]
 
 # What the tests leave (the night of 12-16 left these kinds), to be removed.
@@ -145,6 +152,69 @@ LEFT_BY_TESTS = [
     obj("CodeBuildProject", f"{policies.NIGHTLY_PROJECT}-bdzt", ProjectName=f"{policies.NIGHTLY_PROJECT}-bdzt"),
     obj("SQSQueue", f"https://sqs.{REGION}.amazonaws.com/{ACCOUNT}/bdzt-buldoz-nightly",
         QueueURL=f"https://sqs.{REGION}.amazonaws.com/{ACCOUNT}/bdzt-buldoz-nightly"),
+    # Phase A, A1 networking (ids, no name: the allowlist and the sweep's tags bound them)
+    obj("EC2InternetGateway", "igw-0a1b2c3d4e5f60718", DefaultVPC="false", OwnerID=ACCOUNT),
+    obj("EC2InternetGatewayAttachment", "igw-0a1b2c3d4e5f60718 -> vpc-02caac6d45d4a73c1", DefaultVPC="false"),
+    obj("EC2RouteTable", "rtb-0c9d8e7f6a5b43210", DefaultVPC="false", OwnerID=ACCOUNT,
+        vpcID="vpc-02caac6d45d4a73c1"),
+    obj("EC2Address", "eipalloc-0b2c3d4e5f6a70819", AllocationID="eipalloc-0b2c3d4e5f6a70819"),
+    obj("EC2VPCEndpoint", "vpce-0d4e5f6a7b8c90213"),
+    obj("EC2KeyPair", "bdzt-key-1a2b", Name="bdzt-key-1a2b", KeyType="ed25519"),
+    obj("EC2LaunchTemplate", "bdzt-lt-1a2b", Name="bdzt-lt-1a2b"),
+    # Phase A, compute and load balancing (A4, A5)
+    obj("EC2Instance", "i-0e5f6a7b8c9d01324", Identifier="i-0e5f6a7b8c9d01324", InstanceState="running"),
+    obj("EC2NATGateway", "nat-0f6a7b8c9d0e12435"),
+    obj("AutoScalingGroup", "bdzt-asg-1a2b", Name="bdzt-asg-1a2b"),
+    obj("ELBv2", "bdzt-alb-1a2b", Name="bdzt-alb-1a2b",
+        ARN=f"arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:loadbalancer/app/bdzt-alb-1a2b/0123456789abcdef"),
+    obj("ELBv2TargetGroup", "bdzt-tg-1a2b", IsLoadBalanced="true",
+        ARN=f"arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:targetgroup/bdzt-tg-1a2b/0123456789abcdef"),
+    obj("ELBv2ListenerRule", "bdzt-alb-1a2b -> rule-arn", LoadBalancerName="bdzt-alb-1a2b"),
+    # Phase A, A2 (IAM additions, alias, parameter, subscription, rule, alarm, ECR, DynamoDB)
+    obj("IAMInstanceProfile", "bdzt-profile-1a2b", Name="bdzt-profile-1a2b", Path=policies.ROLE_PATH),
+    obj("IAMInstanceProfileRole", "bdzt-profile-1a2b -> worker-bdzt1a2b3c4d",
+        InstanceProfile="bdzt-profile-1a2b", InstanceRole="worker-bdzt1a2b3c4d",
+        **{"role:Path": policies.ROLE_PATH}),
+    obj("IAMOpenIDConnectProvider", f"arn:aws:iam::{ACCOUNT}:oidc-provider/bdzt-issuer-1a2b.example.com",
+        Arn=f"arn:aws:iam::{ACCOUNT}:oidc-provider/bdzt-issuer-1a2b.example.com"),
+    obj("KMSAlias", "alias/bdzt-a1", Name="alias/bdzt-a1", TargetKeyID="1f995da7-fcf5-4a61-86ed-80d39b832a91"),
+    obj("SSMParameter", "bdzt-p1", Name="bdzt-p1"),
+    obj("SNSSubscription", f"Owner: {ACCOUNT} ARN: arn:aws:sns:{REGION}:{ACCOUNT}:bdztkit-3f74f8-24a6bb3e:5f2a...",
+        TopicARN=f"arn:aws:sns:{REGION}:{ACCOUNT}:bdztkit-3f74f8-24a6bb3e",
+        ARN=f"arn:aws:sns:{REGION}:{ACCOUNT}:bdztkit-3f74f8-24a6bb3e:5f2a0d14-118d-46b7-8a61-0c1a7cd6b119"),
+    obj("CloudWatchEventsRule", "Rule: bdzt-rule-1a2b", Name="bdzt-rule-1a2b", EventBusName="default"),
+    obj("CloudWatchEventsTarget", "Rule: bdzt-rule-1a2b Target ID: t1", Name="bdzt-rule-1a2b", TargetID="t1"),
+    obj("CloudWatchAlarm", "bdzt-alarm-1a2b", Name="bdzt-alarm-1a2b"),
+    obj("ECRRepository", "Repository: bdzt-repo-1a2b"),  # no name property (v3.69.1): the legacy string
+    obj("DynamoDBTable", "bdzt-table-1a2b", Name="bdzt-table-1a2b", Identifier="bdzt-table-1a2b"),
+    # Phase A, A3/A4 containers and APIs (API ids are generated and carry no name)
+    obj("ECSCluster", f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/bdzt-c1",
+        ARN=f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/bdzt-c1"),
+    obj("ECSService", f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/bdzt-c1/web -> arn:...:cluster/bdzt-c1",
+        ServiceARN=f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/bdzt-c1/web",
+        ClusterARN=f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/bdzt-c1"),
+    obj("ECSTaskDefinition", f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/bdzt-task-1a2b:3",
+        Name="bdzt-task-1a2b", Status="ACTIVE"),
+    obj("APIGatewayRestAPI", "a1b2c3d4e5", APIID="a1b2c3d4e5", Name="bdzt-api-1a2b"),
+    obj("APIGatewayV2API", "f6a7b8c9d0", APIID="f6a7b8c9d0", Name="bdzt-http-1a2b", ProtocolType="HTTP"),
+    # Phase A, A4 DNS, certificates, edge, Cognito
+    obj("Route53HostedZone", "bdzt-e0e229.aws-test.example.", ID="Z0123456789ABCDEFGHIJ",
+        Name="bdzt-e0e229.aws-test.example."),
+    obj("Route53ResourceRecordSet", "www.bdzt-e0e229.aws-test.example.",
+        HostedZoneName="bdzt-e0e229.aws-test.example.", Name="www.bdzt-e0e229.aws-test.example.", Type="A"),
+    obj("ACMCertificate", f"arn:aws:acm:{REGION}:{ACCOUNT}:certificate/0d14118d-46b7-8a61-0c1a-7cd6b1191f99",
+        ARN=f"arn:aws:acm:{REGION}:{ACCOUNT}:certificate/0d14118d-46b7-8a61-0c1a-7cd6b1191f99",
+        DomainName="bdzt-x.aws-test.example", Status="ISSUED"),
+    obj("CloudFrontDistribution", "E2ABCDEFGHIJKL", ID="E2ABCDEFGHIJKL", Status="Deployed"),
+    obj("CloudFrontOriginAccessControl", "E3ABCDEFGHIJKL", ID="E3ABCDEFGHIJKL"),
+    obj("CognitoUserPool", "bdzt-pool-1a2b", Name="bdzt-pool-1a2b", ID=f"{REGION}_aBcDeFgHi"),
+    obj("CognitoUserPoolClient", "7g8h9i0j1k2l3m4n5o6p", ID="7g8h9i0j1k2l3m4n5o6p", Name="bdzt-client-1a2b",
+        UserPoolName="bdzt-pool-1a2b"),
+    # Phase A, A5 costly (RDS, EKS)
+    obj("RDSInstance", "bdzt-db-1a2b", Identifier="bdzt-db-1a2b", Engine="postgres"),
+    obj("RDSDBSubnetGroup", "bdzt-subnets-1a2b", Name="bdzt-subnets-1a2b"),
+    obj("EKSCluster", "bdzt-eks-1a2b", Name="bdzt-eks-1a2b"),
+    obj("EKSNodegroup", "bdzt-eks-1a2b:ng-1", Cluster="bdzt-eks-1a2b", Profile="ng-1"),
 ]
 
 # Outside the runner's reach (no test prefix, another path): the scope keeps them.
@@ -157,6 +227,19 @@ OUT_OF_SCOPE = [
     obj("LambdaFunction", "someones-fn", Name="someones-fn"),
     obj("LambdaEventSourceMapping", "0b9e5c1e-0000-4000-8000-000000000000", UUID="0b9e5c1e-0000-4000-8000-000000000000",
         FunctionArn=f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:someones-fn"),
+    # Phase A: the delegated validation subdomain's zone and records (plan § Phase A, A4:
+    # the one Route 53 zone that must survive every night), and other unprefixed names
+    obj("Route53HostedZone", "aws-test.example.", ID="Z9876543210JIHGFEDCBA", Name="aws-test.example."),
+    obj("Route53ResourceRecordSet", "aws-test.example.", HostedZoneName="aws-test.example.",
+        Name="aws-test.example.", Type="NS"),
+    obj("ECRRepository", "Repository: someones-repo"),  # the legacy string: no name property
+    obj("SSMParameter", "prod-config", Name="prod-config"),
+    obj("IAMInstanceProfile", "someones-profile", Name="someones-profile", Path="/"),
+    obj("RDSInstance", "someones-db", Identifier="someones-db"),
+    obj("AutoScalingGroup", "someones-asg", Name="someones-asg"),
+    obj("EKSNodegroup", "someones-eks:ng-1", Cluster="someones-eks", Profile="ng-1"),
+    obj("IAMOpenIDConnectProvider", f"arn:aws:iam::{ACCOUNT}:oidc-provider/accounts.example.com",
+        Arn=f"arn:aws:iam::{ACCOUNT}:oidc-provider/accounts.example.com"),
 ]
 
 
@@ -236,6 +319,14 @@ def test_every_named_resource_of_the_bootstrap_template_is_kept():
         kind = resource["Type"]
         if kind in ("AWS::S3::BucketPolicy",):
             continue
+        if kind == "AWS::IAM::OIDCProvider":  # named by its URL, listed by its ARN
+            url = resource["Properties"]["Url"].removeprefix("https://")
+            item = obj("IAMOpenIDConnectProvider", f"arn:aws:iam::{ACCOUNT}:oidc-provider/{url}",
+                       Arn=f"arn:aws:iam::{ACCOUNT}:oidc-provider/{url}")
+            assert kept(janitor.protected_filters(), item), (logical, item)
+            assert janitor.guard({**item, "state": "new"}), (logical, item)
+            seen += 1
+            continue
         assert kind in CFN_TYPES, f"{logical}: {kind} has no aws-nuke counterpart here: add it"
         nuke_type, prop = CFN_TYPES[kind]
         name = resource["Properties"][prop].replace("${AWS::AccountId}", ACCOUNT)
@@ -259,13 +350,19 @@ def test_every_write_statement_of_the_runner_has_its_types():
     """What the runner may create, the janitor removes: a new type under test
     needs its aws-nuke types in TYPES_BY_STATEMENT."""
     documents = [policies.runner_policy(account=ACCOUNT, region=REGION, secret_arn="arn:s", log_group="/l",
-                                        ceiling_arn="arn:c"), policies.runner_infra_policy(account=ACCOUNT, region=REGION)]
+                                        ceiling_arn="arn:c"), policies.runner_infra_policy(account=ACCOUNT, region=REGION),
+                 policies.runner_net_policy(account=ACCOUNT, region=REGION),
+                 policies.runner_svc_policy(account=ACCOUNT, region=REGION),
+                 policies.runner_edge_policy(account=ACCOUNT, region=REGION)]
     reads = ("Get", "List", "Describe", "View", "BatchGet")
     not_types = {"CloudControl": "the same service permissions as the types",
                  "GitHubApp": "reads the App's key", "OwnLogs": "the job's own log streams",
                  "TestIamPassRole": "passing creates nothing",
                  "FunctionPermissionsForServices": "a function's permissions go with the function",
-                 "MappingTags": "tags only"}
+                 "MappingTags": "tags only",
+                 "RegionalCreates": "creates what CertificatesUnderTest, CognitoUnderTest and EksUnderTest remove",
+                 "GlobalCreates": "creates what ZonesUnderTest and CloudFrontUnderTest remove",
+                 "EcsTaskDefinitionLifecycle": "deregisters what EcsUnderTest registers"}
     writes = {s["Sid"] for d in documents for s in d["Statement"] if s["Effect"] == "Allow"
               and any(not a.split(":")[1].startswith(reads) for a in ([s["Action"]] if isinstance(s["Action"], str)
                                                                        else s["Action"]))}
@@ -274,7 +371,23 @@ def test_every_write_statement_of_the_runner_has_its_types():
 
 def test_the_runner_may_make_the_janitors_list_calls():
     """aws-nuke's list calls for the janitor's types (resources/*.go, v3.69.1)."""
-    allowed = set(policies.READS) | set(policies.INFRA_READS) | set(policies.BUCKET_READS)
+    allowed = set(policies.READS) | set(policies.INFRA_READS) | set(policies.BUCKET_READS) \
+        | set(policies.NET_READS) | set(policies.SVC_READS) | set(policies.EDGE_READS)
+    # Phase A listers (wildcards where the family's reads are one pattern); API Gateway's
+    # lister reads with apigateway:GET, granted on the region's paths (ApisUnderTest)
+    assert {"autoscaling:Describe*", "elasticloadbalancing:Describe*", "rds:Describe*", "dynamodb:Describe*",
+            "ecs:List*", "ecs:Describe*", "ssm:DescribeParameters", "ssm:ListTagsForResource",
+            "sns:ListSubscriptions", "sns:GetSubscriptionAttributes", "events:ListRules",
+            "events:ListTargetsByRule", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource",
+            "ecr:DescribeRepositories", "ecr:ListTagsForResource", "dynamodb:ListTables",
+            "dynamodb:ListTagsOfResource", "route53:ListHostedZones", "route53:ListResourceRecordSets",
+            "route53:ListTagsForResource", "acm:ListCertificates", "acm:ListTagsForCertificate",
+            "cloudfront:ListDistributions", "cloudfront:ListTagsForResource", "cloudfront:ListOriginAccessControls",
+            "cognito-idp:ListUserPools", "cognito-idp:ListTagsForResource", "cognito-idp:ListUserPoolClients",
+            "rds:ListTagsForResource", "eks:ListClusters", "eks:ListNodegroups", "eks:DescribeNodegroup",
+            "iam:ListOpenIDConnectProviders", "iam:ListOpenIDConnectProviderTags", "iam:ListInstanceProfiles",
+            "iam:GetInstanceProfile"} <= allowed
+    assert "apigateway:GET" in policies.APIGATEWAY_VERBS
     assert {"iam:ListAccountAliases", "ec2:Describe*", "sts:GetCallerIdentity", "iam:ListRoles", "iam:GetRole",
             "iam:ListAttachedRolePolicies", "iam:ListRolePolicies", "iam:ListPolicies", "iam:GetPolicy",
             "kms:ListKeys", "kms:ListAliases", "kms:ListGrants", "sqs:ListQueues", "sqs:ListQueueTags",

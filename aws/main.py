@@ -70,6 +70,24 @@ aws.iam.ManagedPolicy("runner-infra-policy", managed_policy_name=policies.RUNNER
                       description="what the nightly tests may do (M4 types, test IAM); see test-infra/policies.py",
                       policy_document=policies.runner_infra_policy(account=account, region=region),
                       roles=[runner.role_name])
+# Phase A (buldoz-aws docs/plan/aws-coverage.md § Permissions), split by service family
+# (one managed policy holds 6144 characters): aws/policies.py says what each one grants.
+aws.iam.ManagedPolicy("runner-net-policy", managed_policy_name=policies.RUNNER_POLICIES[2], path=policies.ROLE_PATH,
+                      description="what the nightly tests may do (Phase A: EC2 networking and compute, "
+                                  "Auto Scaling, ELBv2); see aws/policies.py",
+                      policy_document=policies.runner_net_policy(account=account, region=region),
+                      roles=[runner.role_name])
+aws.iam.ManagedPolicy("runner-svc-policy", managed_policy_name=policies.RUNNER_POLICIES[3], path=policies.ROLE_PATH,
+                      description="what the nightly tests may do (Phase A: IAM additions, KMS aliases, SSM, "
+                                  "SNS subscriptions, Events, CloudWatch, ECR, DynamoDB, ECS, API Gateway); "
+                                  "see aws/policies.py",
+                      policy_document=policies.runner_svc_policy(account=account, region=region),
+                      roles=[runner.role_name])
+aws.iam.ManagedPolicy("runner-edge-policy", managed_policy_name=policies.RUNNER_POLICIES[4], path=policies.ROLE_PATH,
+                      description="what the nightly tests may do (Phase A: Route 53, ACM, CloudFront, Cognito, "
+                                  "RDS, EKS); see aws/policies.py",
+                      policy_document=policies.runner_edge_policy(account=account, region=region),
+                      roles=[runner.role_name])
 
 NIGHTLY_TIMEOUT_MINUTES = policies.NIGHTLY_TIMEOUT_MINUTES  # why: policies.py
 project = aws.codebuild.Project(
