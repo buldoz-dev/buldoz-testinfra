@@ -54,7 +54,7 @@ project_arn = f"arn:aws:codebuild:{region}:{account}:project/{project_name}"
 logs = aws.logs.LogGroup("logs", log_group_name=log_group_name, retention_in_days=30)
 
 # ---- M7.5 rollout switch (buldoz.toml [config], or BULDOZ_CONFIG_RUNNER_ALLOWS on a
-# manual deploy): "hand" (default) attaches exactly the five hand-written documents;
+# manual deploy): "hand" (default) attaches exactly the six hand-written documents;
 # "generated" drops the Allow statements the provider-generated documents cover
 # (policies.GENERATED_COVERS) and attaches aws/generated-allows.json instead — denies,
 # infra statements, the janitor's reads and Phase A stay hand-written either way.
@@ -106,6 +106,14 @@ aws.iam.ManagedPolicy("runner-edge-policy", managed_policy_name=policies.RUNNER_
                       description="what the nightly tests may do (Phase A: Route 53, ACM, CloudFront, Cognito, "
                                   "RDS, EKS); see aws/policies.py",
                       policy_document=policies.runner_edge_policy(account=account, region=region),
+                      roles=[runner.role_name])
+# The G batches (buldoz-aws docs/plan/aws-coverage.md: the types Cloud Control cannot provision),
+# kept whatever runner_allows says, like Phase A.
+aws.iam.ManagedPolicy("runner-native-policy", managed_policy_name=policies.RUNNER_POLICIES[5], path=policies.ROLE_PATH,
+                      description="what the nightly tests may do (G batches: types Cloud Control cannot "
+                                  "provision, native only); see aws/policies.py",
+                      policy_document=policies.runner_native_policy(account=account, region=region,
+                                                                    ceiling_arn=ceiling),
                       roles=[runner.role_name])
 
 NIGHTLY_TIMEOUT_MINUTES = policies.NIGHTLY_TIMEOUT_MINUTES  # why: policies.py

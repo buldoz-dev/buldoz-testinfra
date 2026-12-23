@@ -58,6 +58,13 @@ KEPT_BECAUSE = {
          "ZonesUnderTest", "CertificatesUnderTest", "CloudFrontUnderTest", "CognitoUnderTest",
          "RdsUnderTest", "EksUnderTest"],
         "phase-a: not a native type yet (buldoz-aws docs/plan/aws-coverage.md); generated with its batch"),
+    # G batches (runner_native_policy): attached in both modes, so a batch's real-AWS run does not
+    # wait for the snapshot, which follows buldoz-aws main (G1: regenerated once buldoz-aws#39 merges)
+    **dict.fromkeys(
+        ["NativeRead", "UsersUnderTest", "GroupsUnderTest", "ReceiptRulesUnderTest", "NetworkAclsUnderTest",
+         "NetworkAclVpcs", "DocDbClustersUnderTest", "DocDbDefaultGroups"],
+        "g1: native-only types (buldoz-aws#39), needed by the batch's run before it merges; "
+        "the snapshot generates them once it is on buldoz-aws main"),
 }
 
 # actions of covered statements the generated documents do not grant: what the flip to
@@ -91,8 +98,6 @@ GENERATED_ONLY = {
     "iam:PutRolePermissionsBoundary": "the kept NoEscalation deny (policies.ESCALATION)",
     "iam:DeleteRolePermissionsBoundary": "the kept NoEscalation deny (policies.ESCALATION)",
     "iam:UpdateAssumeRolePolicy": "the kept NoEscalation deny (policies.ESCALATION)",
-    "iam:DetachGroupPolicy": "the ceiling's IamWritesUnderTestPathOnly (groups have no test path)",
-    "iam:DetachUserPolicy": "the ceiling's IamWritesUnderTestPathOnly (users have no test path)",
     "kms:PutKeyPolicy": "the ceiling's NoSharing (a key policy can open the key to another account)",
     "kms:CreateGrant": "the ceiling's GrantsOnlyThroughLambda (generated with kms:ViaService lambda)",
 }
@@ -103,8 +108,10 @@ WIDER_RESOURCE = {
     "iam:AttachRolePolicy": "role/*: a referenced role; the kept NoIamWritesElsewhere and "
                             "AttachTestPoliciesOnly denies cap it to the test path and policies",
     "iam:DetachRolePolicy": "role/*: with AttachRolePolicy above",
-    "iam:DetachGroupPolicy": "group/*: denied whole by the ceiling (GENERATED_ONLY)",
-    "iam:DetachUserPolicy": "user/*: denied whole by the ceiling (GENERATED_ONLY)",
+    "iam:DetachGroupPolicy": "group/*: a referenced group (ManagedPolicy.Groups); the ceiling's "
+                             "IamWritesUnderTestPathOnly caps it to group/buldoz-test/*",
+    "iam:DetachUserPolicy": "user/*: a referenced user (ManagedPolicy.Users); the ceiling caps it to "
+                            "user/buldoz-test/*",
     "iam:PassRole": "role/*: per-service iam:PassedToService conditions (generated), and the kept "
                     "NoIamWritesElsewhere deny caps it to the test path",
     "s3:DeleteObject": "*/*: region-bound; the only non-test bucket, the state bucket, is under "
@@ -131,7 +138,8 @@ def hand_docs() -> list[dict]:
             policies.runner_infra_policy(account=ACCOUNT, region=REGION),
             policies.runner_net_policy(account=ACCOUNT, region=REGION),
             policies.runner_svc_policy(account=ACCOUNT, region=REGION),
-            policies.runner_edge_policy(account=ACCOUNT, region=REGION)]
+            policies.runner_edge_policy(account=ACCOUNT, region=REGION),
+            policies.runner_native_policy(account=ACCOUNT, region=REGION, ceiling_arn="sentinel-ceiling")]
 
 
 def _actions(statement) -> list[str]:
@@ -273,12 +281,14 @@ def test_without_generated_drops_the_covered_allows_and_nothing_else():
 
 
 def test_the_runner_stays_under_the_managed_policy_quota():
-    """2 stripped + 3 Phase A + the generated documents, within the 10 managed
+    """2 stripped + 3 Phase A + 1 G batches + the generated documents (2 now, 3 with G1:
+    buldoz-aws#39's generated allows were checked 12-23), within the 10 managed
     policies a role takes by default."""
     assert policies.GENERATED_RUNNER_POLICIES == generated.document_names()
     assert set(policies.GENERATED_RUNNER_POLICIES) <= policies.INFRA_NAMES
     assert all(name.startswith(f"{policies.INFRA}-") for name in policies.GENERATED_RUNNER_POLICIES)
-    assert 5 + len(policies.GENERATED_RUNNER_POLICIES) <= 10
+    assert len(policies.RUNNER_POLICIES) + len(policies.GENERATED_RUNNER_POLICIES) <= 10
+    assert len(policies.RUNNER_POLICIES) + 3 <= 10  # the snapshot after G1
 
 
 # ---- currency (buldoz-aws's environment only: README § Checks)

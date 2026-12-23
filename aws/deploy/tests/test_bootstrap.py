@@ -186,9 +186,10 @@ def test_ceiling_allows_broadly_and_denies_the_limits(ceiling):
     iam = ceiling["IamWritesUnderTestPathOnly"]
     assert {"iam:Create*", "iam:Put*", "iam:Attach*", "iam:Update*", "iam:PassRole"} <= set(iam["Action"])
     assert [sub(r).rsplit(":", 1)[-1] for r in iam["NotResource"]] == [
-        "role/buldoz-test/*", "policy/buldoz-test/*", "instance-profile/buldoz-test/*", "user/buldoz-test/*"]
+        "role/buldoz-test/*", "policy/buldoz-test/*", "instance-profile/buldoz-test/*", "user/buldoz-test/*",
+        "group/buldoz-test/*"]
 
-    assert {"iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile",
+    assert {"iam:CreateLoginProfile", "iam:UpdateLoginProfile",
             "iam:CreateServiceSpecificCredential", "iam:UploadSSHPublicKey"} <= set(
         ceiling["NoUsersNorKeys"]["Action"])
     assert "iam:DeleteRolePermissionsBoundary" in ceiling["BoundariesStay"]["Action"]
@@ -210,8 +211,20 @@ def test_the_decided_ceiling_items_open_the_two_types_and_nothing_else(ceiling):
 
     assert "iam:CreateUser" not in ceiling["NoUsersNorKeys"]["Action"]
     users = ceiling["UsersUnderTestPathOnly"]
-    assert users["Effect"] == "Deny" and users["Action"] == "iam:CreateUser"
+    assert users["Effect"] == "Deny" and set(users["Action"]) == {"iam:CreateUser", "iam:CreateAccessKey"}
     assert sub(users["NotResource"]).endswith(":user/buldoz-test/*")
+
+
+def test_g1_lets_test_users_have_keys_that_can_do_nothing(ceiling):
+    """G1 (buldoz-aws#39, ceiling v7): access keys only on users under /buldoz-test/
+    (UsersUnderTestPathOnly), groups under the same path, every new user bounded by this
+    ceiling, and any call a bounded user signs denied: a test user's key is inert."""
+    assert "iam:CreateAccessKey" not in ceiling["NoUsersNorKeys"]["Action"]
+    assert "iam:CreateAccessKey" in ceiling["UsersUnderTestPathOnly"]["Action"]
+    never = ceiling["TestUsersNeverAct"]
+    assert (never["Effect"], never["Action"], never["Resource"]) == ("Deny", "*", "*")
+    assert never["Condition"] == {"StringEquals": {"aws:PrincipalType": "User"}}
+    assert "iam:CreateUser" in ceiling["EveryNewRoleAndUserBounded"]["Action"]
 
 
 def test_the_batch_starter_only_starts_the_nightly(template):
@@ -251,10 +264,11 @@ def _bootstrap_resources(statement: dict[str, Any]) -> set[str]:
 
 
 def test_ceiling_propagates_to_every_role_a_bounded_role_creates(ceiling):
-    """Roles the runner (or the tests) create carry the ceiling too: whatever
-    policies they get later, trusting and assuming them escapes nothing."""
-    bounded = ceiling["EveryNewRoleBounded"]
-    assert bounded["Effect"] == "Deny" and bounded["Action"] == "iam:CreateRole" and bounded["Resource"] == "*"
+    """Roles and users the runner (or the tests) create carry the ceiling too: whatever
+    policies they get later, trusting and assuming them (a user's key) escapes nothing."""
+    bounded = ceiling["EveryNewRoleAndUserBounded"]
+    assert bounded["Effect"] == "Deny" and bounded["Resource"] == "*"
+    assert bounded["Action"] == ["iam:CreateRole", "iam:CreateUser"]  # users since G1
     (operator, condition), = bounded["Condition"].items()
     assert operator == "StringNotEquals"  # an absent boundary matches too: denied
     assert sub(condition["iam:PermissionsBoundary"]) == \

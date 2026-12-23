@@ -157,6 +157,15 @@ TYPES_BY_STATEMENT = {
     "CognitoUnderTest": ["CognitoUserPool", "CognitoUserPoolClient"],
     "RdsUnderTest": ["RDSInstance", "RDSDBSubnetGroup"],
     "EksUnderTest": ["EKSCluster", "EKSNodegroup"],
+    # G1 (runner_native_policy). A user goes after its keys, inline and attached policies and
+    # memberships (aws-nuke's DependsOn, and its passes for the inline ones); a group after its
+    # policies and memberships. Login profiles cannot exist (the ceiling). A rule set takes its
+    # rules with it; an entry goes with its network ACL.
+    "UsersUnderTest": ["IAMUserAccessKey", "IAMUserPolicy", "IAMUserPolicyAttachment", "IAMUser"],
+    "GroupsUnderTest": ["IAMUserGroupAttachment", "IAMGroupPolicy", "IAMGroupPolicyAttachment", "IAMGroup"],
+    "ReceiptRulesUnderTest": ["SESReceiptRuleSet"],
+    "NetworkAclsUnderTest": ["EC2NetworkACL"],
+    "DocDbClustersUnderTest": ["DocDBCluster"],
 }
 TYPES = [t for types in TYPES_BY_STATEMENT.values() for t in types]
 
@@ -180,10 +189,17 @@ NAME = {"SQSQueue": "QueueURL", "SNSTopic": "TopicARN", "S3Bucket": "Name", "Clo
         "ECSCluster": "ARN", "ECSService": "ServiceARN", "ECSTaskDefinition": "Name",
         "Route53HostedZone": "Name", "Route53ResourceRecordSet": "HostedZoneName",
         "RDSInstance": "Identifier", "RDSDBSubnetGroup": "Name",
-        "EKSCluster": "Name", "EKSNodegroup": "Cluster", "IAMOpenIDConnectProvider": "Arn"}
+        "EKSCluster": "Name", "EKSNodegroup": "Cluster", "IAMOpenIDConnectProvider": "Arn",
+        # G1. A key, a user's policy attachment: the user's name; a membership: the group's
+        # (RemoveUserFromGroup is the group's action); inline policies and rule sets publish no
+        # property (v3.69.1): "<user|group> -> <policy>", the set's name.
+        "IAMUser": "Name", "IAMUserAccessKey": "UserName", "IAMUserPolicy": None,
+        "IAMUserPolicyAttachment": "UserName", "IAMUserGroupAttachment": "GroupName", "IAMGroup": "Name",
+        "IAMGroupPolicy": None, "IAMGroupPolicyAttachment": "GroupName", "SESReceiptRuleSet": None,
+        "DocDBCluster": "ID"}
 # IAM: the object's path (the runner writes under ROLE_PATH only) and its role's name.
 PATH = {"IAMRole": "Path", "IAMPolicy": "Path", "IAMRolePolicyAttachment": "RolePath", "IAMRolePolicy": "role:Path",
-        "IAMInstanceProfile": "Path", "IAMInstanceProfileRole": "role:Path"}
+        "IAMInstanceProfile": "Path", "IAMInstanceProfileRole": "role:Path", "IAMUser": "Path", "IAMGroup": "Path"}
 ROLE_NAME = {"IAMRole": "Name", "IAMRolePolicyAttachment": "RoleName", "IAMRolePolicy": "role:RoleName",
              "IAMInstanceProfile": "Name", "IAMInstanceProfileRole": "InstanceRole"}
 
@@ -194,6 +210,9 @@ ACCOUNT_ROLES = ["AccountFullAccessRole", "OrganizationAccountAccessRole", "AWSM
                  "AWSManagedAdvancedFeaturesActivationRole"]
 ACCOUNT_ROLE_PREFIXES = ["AWSReservedSSO_", "AWSReservedSSM_", "AWSServiceRoleFor",
                          "CloudFormationRoleManager-"]  # the console's prefilled role (bootstrap stack creation)
+# aws-nuke's per-type settings. IAMUser: delete the user with its boundary on; aws-nuke would
+# first remove it (DeleteUserPermissionsBoundary), which the ceiling's BoundariesStay denies.
+SETTINGS = {"IAMUser": {"IgnorePermissionBoundary": True}}
 # Tags of what must stay: CloudFormation's on the bootstrap's objects, Buldoz's on test-infra's.
 PROTECTED_TAGS = {"aws:cloudformation:stack-name": BOOTSTRAP, "buldoz:stack": TEST_INFRA_STACK,
                   "buldoz:managed-by": TEST_INFRA_STORE}
@@ -237,6 +256,8 @@ def protected_filters() -> dict[str, list[dict[str, Any]]]:
     out["EC2VPC"] = [_keep("IsDefault", "true")]
     out["EC2Subnet"] = [_keep("DefaultVPC", "true"), _keep("DefaultForAz", "true")]
     out["EC2SecurityGroup"] = [_keep("Name", "default")]  # every VPC's own (aws-nuke keeps them too)
+    # EC2NetworkACL publishes no IsDefault (v3.69.1): every VPC's default ACL is kept by
+    # aws-nuke's own Filter ("cannot delete default VPC"), and EC2 refuses to delete one anyway
     out["KMSKey"] = [_keep("Manager", "AWS"), _keep("State", "PendingDeletion"),  # aws-nuke's own filter, again
                      _keep("State", "PendingReplicaDeletion")]
     # the default VPC's own gateway and main route table go with it (guard: "part of the
@@ -281,6 +302,7 @@ def nuke_config(account: str, region: str, endpoint: str | None = None,
         "bypass-alias-check-accounts": [account],
         "accounts": {account: {"filters": filters}},
         "resource-types": {"includes": TYPES},
+        "settings": SETTINGS,
     }
     if endpoint:
         _require_local(endpoint)
@@ -338,6 +360,10 @@ def command(nuke: str, config: Path, region: str, *, real: bool) -> list[str]:
 # properties, or an object outside the runner's scope.
 GUARD_WORDS = [BOOTSTRAP, TEST_INFRA_STORE, "cf-templates-", GITHUB_OIDC, *ACCOUNT_ROLE_PATHS, *ACCOUNT_ROLES,
                *ACCOUNT_ROLE_PREFIXES]
+# A property naming the ceiling as the object's permissions boundary is no reason to keep it:
+# every test user carries it (IAMUser PermissionBoundaryARN, G1). Only that exact use.
+CEILING_BOUNDARY = re.compile(r"arn:aws[a-z-]*:iam::\d{12}:policy/" + re.escape(BOOTSTRAP) + "-ceiling")
+BOUNDARY_PROPS = {"PermissionBoundaryARN"}
 
 
 def _infra_name(text: str) -> str | None:
@@ -355,7 +381,8 @@ def guard(item: Mapping[str, Any], running: Iterable[str] = ()) -> str | None:
     for prefix in ("tag:", "tag:role:"):
         if props.get(prefix + MANAGED_BY) in set(running):
             return f"an object of a run still going (store {props[prefix + MANAGED_BY]})"
-    for text in [item["name"], *props.values()]:
+    for text in [item["name"], *(v for k, v in props.items()
+                                  if not (k in BOUNDARY_PROPS and CEILING_BOUNDARY.fullmatch(str(v))))]:
         for word in GUARD_WORDS:
             if word in str(text):
                 return f"names {word!r}"
