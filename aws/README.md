@@ -230,7 +230,9 @@ a buldoz-aws pull request, not this repository's):
 
 1. [Settings → Environments → New environment](https://github.com/buldoz-dev/buldoz-aws/settings/environments):
    **`real-aws`**. The role's trust names exactly this environment
-   (`repo:buldoz-dev/buldoz-aws:environment:real-aws`); protection rules here
+   (`repo:buldoz-dev@364908770/buldoz-aws@1501906092:environment:real-aws`: buldoz-aws
+   issues GitHub's immutable subject, with numeric ids; template parameter
+   `ProviderOidcSubject`); protection rules here
    (e.g. required reviewer) gate every assumption further.
 2. An **environment secret** on `real-aws` (the ARN carries the account id,
    and secrets are masked in a public repository's logs) `BATCH_STARTER_ROLE_ARN`

@@ -28,6 +28,14 @@ Parameters:
     Default: buldoz-testinfra
     Description: >-
       This repository: the test-infra stack (aws/) and the deploy script the deploy job runs, from main.
+  ProviderOidcSubject:
+    Type: String
+    Default: repo:buldoz-dev@364908770/buldoz-aws@1501906092
+    Description: >-
+      The provider repository's OIDC subject prefix as GitHub issues it: buldoz-aws uses the
+      immutable form (owner and repository with their numeric ids), so a renamed or recreated
+      repository can never inherit the trust. `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`
+      shows it (sub_claim_prefix).
   ProviderRepo:
     Type: String
     Default: buldoz-aws
@@ -616,7 +624,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubOwner}/${ProviderRepo}:environment:real-aws
+                token.actions.githubusercontent.com:sub: !Sub ${ProviderOidcSubject}:environment:real-aws
       Policies:
         - PolicyName: start-the-nightly
           PolicyDocument:
