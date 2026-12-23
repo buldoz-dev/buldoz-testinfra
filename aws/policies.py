@@ -492,8 +492,8 @@ RECEIPT_RULES_UNDER_TEST = [
 # AWS::EC2::NetworkAcl and NetworkAclEntry, on the region's network ACLs (generated ids, like
 # the rest of EC2; CreateNetworkAcl also checks the VPC). Tags on network ACLs only: the
 # create's own (ec2:CreateAction CreateNetworkAcl) and the updates' (Tags is the one
-# in-place property). Not Ec2UnderTest's CreateTags on *: that statement goes under
-# runner_allows = "generated", this one stays.
+# in-place property). Under runner_allows = "generated" both this and Ec2UnderTest's
+# CreateTags on * go: the snapshot tags network ACLs on network-acl/* (CreateAction included).
 NETWORK_ACLS_UNDER_TEST = [
     "ec2:CreateNetworkAcl", "ec2:DeleteNetworkAcl", "ec2:CreateNetworkAclEntry", "ec2:ReplaceNetworkAclEntry",
     "ec2:DeleteNetworkAclEntry", "ec2:CreateTags", "ec2:DeleteTags",
@@ -522,14 +522,24 @@ NATIVE_READS = [
     "ses:DescribeActiveReceiptRuleSet",
 ]
 
+# Address transfers (ec2:AcceptAddressTransfer: the EIP mapping's create when TransferAddress
+# is set; EnableAddressTransfer: offering one to another account) are never under test: the
+# generated documents grant the mapping's AcceptAddressTransfer with AllocateAddress, this
+# kept deny (runner_net_policy NoAddressTransfers) takes it back in both modes.
+ADDRESS_TRANSFERS = ["ec2:AcceptAddressTransfer", "ec2:EnableAddressTransfer"]
+
 # ---- M7.5: which hand-written Allow statements the generated documents replace. Under
-# `runner_allows = "generated"` (buldoz.toml; main.py) these are dropped from the two
-# documents below and aws/generated-allows.json is attached instead; every Deny and every
-# other Allow stays hand-written: the infra statements (GitHubApp, OwnLogs, OwnBuilds), the
-# lists the janitor shares (Read, InfraRead), CloudControl (the generic tier answers
-# resource-any: generated.py says why it is not generated), RolesUnderTest (the janitor's
+# `runner_allows = "generated"` (buldoz.toml; main.py) these are dropped from the documents
+# below (main.py strips every runner document; runner_svc/edge_policy have none) and
+# aws/generated-allows.json is attached instead; every Deny and every other Allow stays
+# hand-written: the infra statements (GitHubApp, OwnLogs, OwnBuilds), the lists the janitor
+# shares (Read, InfraRead, NativeRead), CloudControl (the generic tier answers resource-any:
+# generated.py says why it is not generated), RolesUnderTest (the janitor's
 # iam:ListInstanceProfilesForRole), TestIamPassRole (Phase A passes roles to services no
-# native type serves yet) and all of Phase A (runner_net/svc/edge_policy). The diff test
+# native type serves yet) and the Phase A types not native yet (runner_net_policy's
+# instances, NAT, Auto Scaling, ELBv2; runner_svc/edge_policy). Batches A1 (buldoz-aws#37)
+# and G1 (#39) are native, so their statements are generated too, from a snapshot that
+# includes both (README § Generated runner allows). The diff test
 # (nightly/tests/test_generated_allows.py) pins both directions, action by action.
 GENERATED_COVERS = frozenset({
     "ListedBucketsRead", "Ec2UnderTest", "KeysUnderTest", "TopicsUnderTest", "QueuesUnderTest",
@@ -537,6 +547,9 @@ GENERATED_COVERS = frozenset({
     "LogGroupsUnderTest", "SecretsUnderTest", "ProjectsUnderTest", "SchedulesUnderTest", "BudgetsUnderTest",
     "LambdaRead", "FunctionsUnderTest", "FunctionPermissionsForServices", "MappingsUnderTest", "MappingTags",
     "TestIamRolePolicies", "TestIamPolicies",  # runner_infra_policy
+    "Ec2NetworkingUnderTest",  # runner_net_policy: batch A1
+    "UsersUnderTest", "GroupsUnderTest", "ReceiptRulesUnderTest", "NetworkAclsUnderTest", "NetworkAclVpcs",
+    "DocDbClustersUnderTest", "DocDbDefaultGroups",  # runner_native_policy: batch G1
 })
 
 
@@ -642,7 +655,9 @@ def runner_infra_policy(*, account: str, region: str) -> dict[str, Any]:
 def runner_net_policy(*, account: str, region: str) -> dict[str, Any]:
     """The runner's third document, Phase A's EC2 networking and compute (A1), NAT,
     Auto Scaling and ELBv2 (A5): EC2 objects bounded by the region (generated ids,
-    like Ec2UnderTest), the rest by names carrying the prefix."""
+    like Ec2UnderTest), the rest by names carrying the prefix. A1's statement
+    (Ec2NetworkingUnderTest) goes under ``runner_allows = "generated"``; the deny of
+    address transfers stays in both modes."""
     return {
         "Version": "2012-10-17",
         "Statement": [
@@ -657,6 +672,7 @@ def runner_net_policy(*, account: str, region: str) -> dict[str, Any]:
              "Resource": f"arn:aws:autoscaling:{region}:{account}:autoScalingGroup:*:autoScalingGroupName/*{PREFIX}*"},
             {"Sid": "ElbUnderTest", "Effect": "Allow", "Action": ELB_UNDER_TEST,
              "Resource": f"arn:aws:elasticloadbalancing:{region}:{account}:*{PREFIX}*"},
+            {"Sid": "NoAddressTransfers", "Effect": "Deny", "Resource": "*", "Action": ADDRESS_TRANSFERS},
         ],
     }
 
@@ -737,8 +753,9 @@ def runner_edge_policy(*, account: str, region: str) -> dict[str, Any]:
 def runner_native_policy(*, account: str, region: str, ceiling_arn: str) -> dict[str, Any]:
     """The runner's sixth document, the G batches (G1: IAM users, keys and groups, SES
     receipt rules, EC2 network ACLs, DocumentDB clusters): IAM under the test path with
-    the prefix, DocumentDB by prefixed names, network ACLs and SES by the region. Not
-    touched by ``runner_allows`` (like Phase A): the run has these whatever the mode."""
+    the prefix, DocumentDB by prefixed names, network ACLs and SES by the region. Under
+    ``runner_allows = "generated"`` the G1 allows go (GENERATED_COVERS: the snapshot
+    generates them); NativeRead (the janitor's listers) and the two denies stay."""
     user = f"arn:aws:iam::{account}:user{ROLE_PATH}"
     group = f"arn:aws:iam::{account}:group{ROLE_PATH}"
     rds = f"arn:aws:rds:{region}:{account}"

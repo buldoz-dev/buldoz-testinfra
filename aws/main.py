@@ -56,8 +56,12 @@ logs = aws.logs.LogGroup("logs", log_group_name=log_group_name, retention_in_day
 # ---- M7.5 rollout switch (buldoz.toml [config], or BULDOZ_CONFIG_RUNNER_ALLOWS on a
 # manual deploy): "hand" (default) attaches exactly the six hand-written documents;
 # "generated" drops the Allow statements the provider-generated documents cover
-# (policies.GENERATED_COVERS) and attaches aws/generated-allows.json instead — denies,
-# infra statements, the janitor's reads and Phase A stay hand-written either way.
+# (policies.GENERATED_COVERS: the native types', batches A1 and G1 included) from every
+# runner document and attaches aws/generated-allows.json instead — denies, infra
+# statements, the janitor's reads and the Phase A types not native yet stay hand-written
+# either way. The managed policies keep their names and descriptions in both modes (a
+# description cannot change in place), and a role takes 20 managed policies here (the
+# account's IAM quota, read 12-23): 6 hand-written + the generated ones.
 runner_allows = config.get("runner_allows") or "hand"
 if runner_allows not in ("hand", "generated"):
     raise ValueError(f"runner_allows: hand or generated, got {runner_allows!r}")
@@ -91,29 +95,30 @@ if runner_allows == "generated":
                               policy_document=generated_document, roles=[runner.role_name])
 # Phase A (buldoz-aws docs/plan/aws-coverage.md § Permissions), split by service family
 # (one managed policy holds 6144 characters): aws/policies.py says what each one grants.
+# Under "generated", A1's statement goes (native since buldoz-aws#37: in the snapshot).
 aws.iam.ManagedPolicy("runner-net-policy", managed_policy_name=policies.RUNNER_POLICIES[2], path=policies.ROLE_PATH,
                       description="what the nightly tests may do (Phase A: EC2 networking and compute, "
                                   "Auto Scaling, ELBv2); see aws/policies.py",
-                      policy_document=policies.runner_net_policy(account=account, region=region),
+                      policy_document=strip(policies.runner_net_policy(account=account, region=region)),
                       roles=[runner.role_name])
 aws.iam.ManagedPolicy("runner-svc-policy", managed_policy_name=policies.RUNNER_POLICIES[3], path=policies.ROLE_PATH,
                       description="what the nightly tests may do (Phase A: IAM additions, KMS aliases, SSM, "
                                   "SNS subscriptions, Events, CloudWatch, ECR, DynamoDB, ECS, API Gateway); "
                                   "see aws/policies.py",
-                      policy_document=policies.runner_svc_policy(account=account, region=region),
+                      policy_document=strip(policies.runner_svc_policy(account=account, region=region)),
                       roles=[runner.role_name])
 aws.iam.ManagedPolicy("runner-edge-policy", managed_policy_name=policies.RUNNER_POLICIES[4], path=policies.ROLE_PATH,
                       description="what the nightly tests may do (Phase A: Route 53, ACM, CloudFront, Cognito, "
                                   "RDS, EKS); see aws/policies.py",
-                      policy_document=policies.runner_edge_policy(account=account, region=region),
+                      policy_document=strip(policies.runner_edge_policy(account=account, region=region)),
                       roles=[runner.role_name])
-# The G batches (buldoz-aws docs/plan/aws-coverage.md: the types Cloud Control cannot provision),
-# kept whatever runner_allows says, like Phase A.
+# The G batches (buldoz-aws docs/plan/aws-coverage.md: the types Cloud Control cannot provision):
+# under "generated" only the janitor's reads and the denies stay (G1 is in the snapshot).
 aws.iam.ManagedPolicy("runner-native-policy", managed_policy_name=policies.RUNNER_POLICIES[5], path=policies.ROLE_PATH,
                       description="what the nightly tests may do (G batches: types Cloud Control cannot "
                                   "provision, native only); see aws/policies.py",
-                      policy_document=policies.runner_native_policy(account=account, region=region,
-                                                                    ceiling_arn=ceiling),
+                      policy_document=strip(policies.runner_native_policy(account=account, region=region,
+                                                                          ceiling_arn=ceiling)),
                       roles=[runner.role_name])
 
 NIGHTLY_TIMEOUT_MINUTES = policies.NIGHTLY_TIMEOUT_MINUTES  # why: policies.py

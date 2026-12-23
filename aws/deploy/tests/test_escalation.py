@@ -438,17 +438,12 @@ def test_the_evaluator_reads_negations_and_absent_keys():
 
 
 @pytest.fixture(scope="module")
-def generated_runner(ceiling) -> Principal:
+def generated_runner(runner, ceiling) -> Principal:
+    """main.py under "generated": the six hand-written documents stripped of what the
+    snapshot covers (A1 and G1 included), plus the snapshot's documents."""
     import generated
     return Principal(RUNNER, [
-        policies.without_generated(
-            policies.runner_policy(account=ACCOUNT, region=REGION, secret_arn=SECRET,
-                                   log_group=policies.LOG_GROUP, ceiling_arn=CEILING_ARN)),
-        policies.without_generated(policies.runner_infra_policy(account=ACCOUNT, region=REGION)),
-        policies.runner_net_policy(account=ACCOUNT, region=REGION),
-        policies.runner_svc_policy(account=ACCOUNT, region=REGION),
-        policies.runner_edge_policy(account=ACCOUNT, region=REGION),
-        policies.runner_native_policy(account=ACCOUNT, region=REGION, ceiling_arn=CEILING_ARN),
+        *[policies.without_generated(document) for document in runner.documents],
         *[document for _, document in generated.documents(account=ACCOUNT, region=REGION)]], ceiling)
 
 
@@ -468,6 +463,24 @@ def test_the_generated_only_grants_stay_denied(generated_runner):
     assert not generated_runner.may("iam:DetachUserPolicy", f"{IAM}:user/admin")  # outside the test path
     assert not generated_runner.may("kms:PutKeyPolicy", key)
     assert not generated_runner.may("kms:CreateGrant", key)  # a grant not made by Lambda
+    # A1 and G1 (buldoz-aws#37, #39): the EIP mapping's transfer create, a user's boundary
+    assert not generated_runner.may("ec2:AcceptAddressTransfer",
+                                    f"arn:aws:ec2:{REGION}:{ACCOUNT}:elastic-ip/eipalloc-1")
+    assert not generated_runner.may("ec2:EnableAddressTransfer",
+                                    f"arn:aws:ec2:{REGION}:{ACCOUNT}:elastic-ip/eipalloc-1")
+    assert not generated_runner.may("iam:DeleteUserPermissionsBoundary", TEST_USER)
+    # VPN gateways: attach only, in the region, and none can be made
+    assert generated_runner.may("ec2:AttachVpnGateway", f"arn:aws:ec2:{REGION}:{ACCOUNT}:vpn-gateway/vgw-1")
+    assert not generated_runner.may("ec2:AttachVpnGateway", f"arn:aws:ec2:eu-west-1:{ACCOUNT}:vpn-gateway/vgw-1",
+                                    **{"aws:RequestedRegion": "eu-west-1"})
+    assert not generated_runner.may("ec2:CreateVpnGateway")
+    # the referenced group and user (group/**, user/**): capped to the test path
+    for action, resource in [("iam:AddUserToGroup", f"{IAM}:group/admins"),
+                             ("iam:RemoveUserFromGroup", f"{IAM}:group/admins"),
+                             ("iam:CreateAccessKey", f"{IAM}:user/admin"),
+                             ("iam:UpdateAccessKey", f"{IAM}:user/admin"),
+                             ("iam:DeleteAccessKey", f"{IAM}:user/admin")]:
+        assert not generated_runner.may(action, resource), action
     assert generated_runner.may("kms:CreateGrant", key,  # Lambda's own, as the hand-written mode has it
                                 **{"kms:ViaService": f"lambda.{REGION}.amazonaws.com"})
     # and the attach cap still comes from the kept denies, not the dropped statements
@@ -475,13 +488,63 @@ def test_the_generated_only_grants_stay_denied(generated_runner):
     assert not generated_runner.may("iam:AttachRolePolicy", role, **{"iam:PolicyARN": f"{IAM}:policy/other"})
 
 
-def test_g1_does_not_depend_on_the_mode(generated_runner):
-    """runner_native_policy is attached in both modes: the G1 run works whether the deploy
-    applies "hand" or "generated" (the live runner was left in "generated" by the 12-21 trial)."""
+def test_g1_works_under_the_generated_documents(generated_runner):
+    """test_g1_*_do_their_work's calls, generated mode: the G1 allows now come from the
+    snapshot (runner_native_policy keeps NativeRead and its denies)."""
+    group = f"{IAM}:group/buldoz-test/bdzt-g"
+    acl = f"arn:aws:ec2:{REGION}:{ACCOUNT}:network-acl/acl-0123"
     assert generated_runner.may("iam:CreateUser", TEST_USER, **{"iam:PermissionsBoundary": CEILING_ARN})
-    assert generated_runner.may("ec2:CreateTags", f"arn:aws:ec2:{REGION}:{ACCOUNT}:network-acl/acl-0123")
-    assert generated_runner.may("ses:CreateReceiptRule")
-    assert generated_runner.may("rds:CreateDBCluster", f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster:bdzt-docdb")
+    assert not generated_runner.may("iam:CreateUser", TEST_USER)  # TestUsersBounded, kept
+    for action in ("iam:TagUser", "iam:PutUserPolicy", "iam:DeleteUserPolicy", "iam:CreateAccessKey",
+                   "iam:UpdateAccessKey", "iam:DeleteAccessKey", "iam:DeleteLoginProfile", "iam:DeleteUser",
+                   "iam:GetUser", "iam:ListAccessKeys", "iam:ListGroupsForUser"):
+        assert generated_runner.may(action, TEST_USER), action
+    assert generated_runner.may("iam:PutUserPermissionsBoundary", TEST_USER,
+                                **{"iam:PermissionsBoundary": CEILING_ARN})
+    for action in ("iam:CreateGroup", "iam:PutGroupPolicy", "iam:AddUserToGroup", "iam:RemoveUserFromGroup",
+                   "iam:DeleteGroupPolicy", "iam:DeleteGroup", "iam:GetGroup"):
+        assert generated_runner.may(action, group), action
+    # a key's user is a reference (user/**): the test path is the bound, not the prefix; every
+    # user there is bounded and inert (EveryNewRoleAndUserBounded, TestUsersNeverAct)
+    assert generated_runner.may("iam:CreateAccessKey", f"{IAM}:user/buldoz-test/someone")
+    assert not generated_runner.may("iam:CreateAccessKey", f"{IAM}:user/someone")
+    assert not generated_runner.may("iam:AttachGroupPolicy", group,
+                                    **{"iam:PolicyARN": "arn:aws:iam::aws:policy/AdministratorAccess"})
+    assert generated_runner.may("ec2:CreateTags", acl, **{"ec2:CreateAction": "CreateNetworkAcl"})
+    assert generated_runner.may("ec2:CreateNetworkAcl", f"arn:aws:ec2:{REGION}:{ACCOUNT}:vpc/vpc-1")
+    assert generated_runner.may("ec2:ReplaceNetworkAclEntry", acl)
+    assert generated_runner.may("ses:CreateReceiptRule") and generated_runner.may("ses:UpdateReceiptRule")
+    assert not generated_runner.may("ses:SetActiveReceiptRuleSet")
+    assert not generated_runner.may("ses:CreateReceiptRule", **{"aws:RequestedRegion": "eu-west-1"})
+    cluster = f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster:bdzt-docdb"
+    assert generated_runner.may("rds:CreateDBCluster", cluster)
+    assert generated_runner.may("rds:CreateDBCluster", f"arn:aws:rds:{REGION}:{ACCOUNT}:subgrp:default")
+    assert generated_runner.may("rds:CreateDBCluster", f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster-pg:default.docdb5.0")
+    assert not generated_runner.may("rds:DeleteDBCluster", f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster:someones")
+    # the janitor's listers (NativeRead, kept)
+    assert generated_runner.may("iam:ListGroups") and generated_runner.may("ses:DescribeActiveReceiptRuleSet")
+
+
+def test_a1_works_under_the_generated_documents(generated_runner):
+    """Batch A1's calls (buldoz-aws#37), generated mode: the denials of the 12-23 batch run
+    under the pre-A1 snapshot (CreateTags on route-table/*, internet-gateway/*, elastic-ip/*,
+    key-pair/*, vpc-endpoint/*; AuthorizeSecurityGroupEgress) are granted now, by type."""
+    ec2 = f"arn:aws:ec2:{REGION}:{ACCOUNT}"
+    for kind, create in [("route-table", "CreateRouteTable"), ("internet-gateway", "CreateInternetGateway"),
+                         ("elastic-ip", "AllocateAddress"), ("key-pair", "CreateKeyPair"),
+                         ("key-pair", "ImportKeyPair"), ("vpc-endpoint", "CreateVpcEndpoint"),
+                         ("launch-template", "CreateLaunchTemplate")]:
+        assert generated_runner.may("ec2:CreateTags", f"{ec2}:{kind}/*", **{"ec2:CreateAction": create}), kind
+    assert generated_runner.may("ec2:AuthorizeSecurityGroupEgress", f"{ec2}:security-group/sg-1")
+    assert generated_runner.may("ec2:CreateRoute", f"{ec2}:route-table/rtb-1")
+    assert generated_runner.may("ec2:AssociateRouteTable", f"{ec2}:subnet/subnet-1")
+    assert generated_runner.may("ec2:AttachInternetGateway", f"{ec2}:vpc/vpc-1")
+    assert generated_runner.may("ec2:DeleteVpcEndpoints", f"{ec2}:vpc-endpoint/vpce-1")
+    assert generated_runner.may("ec2:ModifyLaunchTemplate", f"{ec2}:launch-template/lt-1")
+    assert generated_runner.may("lambda:GetEventSourceMapping", "*",  # the 12-21 trial's denial
+                                **{"lambda:FunctionArn": f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:bdzt-f"})
+    assert not generated_runner.may("ec2:CreateRouteTable", f"arn:aws:ec2:eu-west-1:{ACCOUNT}:vpc/vpc-1",
+                                    **{"aws:RequestedRegion": "eu-west-1"})
 
 
 def test_the_runner_still_works_under_the_generated_documents(generated_runner):
