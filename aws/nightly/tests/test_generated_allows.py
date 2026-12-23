@@ -8,8 +8,9 @@ here or the test fails:
   its actions in the generated documents, minus the pinned NOT_GENERATED
   residue) or kept (KEPT_BECAUSE says why it stays hand-written);
 - a generated action no hand-written allow grants must be in GENERATED_ONLY,
-  with where it is denied anyway (deploy/tests/test_escalation.py proves those
-  denies against the ceiling and the kept documents);
+  with where it is denied anyway, or why it needs no deny (deploy/tests/
+  test_escalation.py proves those denies against the ceiling and the kept
+  documents);
 - every generated statement is scoped the way the hand-written ones are
   (prefix or test path, else the region, else read-only), WIDER_RESOURCE
   pinning the exceptions and what caps each.
@@ -48,9 +49,13 @@ KEPT_BECAUSE = {
     "InfraRead": "the by_owner lists plus the janitor's logs:DescribeLogStreams",
     "TestIamPassRole": "Phase A passes test roles to ec2/ecs-tasks/eks/events; the generated "
                        "documents cover only the native types' services (codebuild, lambda, scheduler)",
+    # runner_native_policy
+    "NativeRead": "the janitor's aws-nuke listers (iam:ListGroups, ses:DescribeActiveReceiptRuleSet "
+                  "have no generated source) and the reads of every user and group they make",
     # Phase A (runner_net/svc/edge_policy): hand-written until the batches make the types native
+    # (A1's Ec2NetworkingUnderTest is covered since buldoz-aws#37)
     **dict.fromkeys(
-        ["NetRead", "Ec2NetworkingUnderTest", "Ec2InstancesUnderTest", "NatGatewaysUnderTest",
+        ["NetRead", "Ec2InstancesUnderTest", "NatGatewaysUnderTest",
          "AutoScalingUnderTest", "ElbUnderTest", "SvcRead", "InstanceProfilesUnderTest",
          "OidcProvidersUnderTest", "AliasesUnderTest", "ParametersUnderTest", "SubscriptionsUnderTest",
          "RulesUnderTest", "AlarmsUnderTest", "RepositoriesUnderTest", "TablesUnderTest", "EcsUnderTest",
@@ -58,23 +63,20 @@ KEPT_BECAUSE = {
          "ZonesUnderTest", "CertificatesUnderTest", "CloudFrontUnderTest", "CognitoUnderTest",
          "RdsUnderTest", "EksUnderTest"],
         "phase-a: not a native type yet (buldoz-aws docs/plan/aws-coverage.md); generated with its batch"),
-    # G batches (runner_native_policy): attached in both modes, so a batch's real-AWS run does not
-    # wait for the snapshot, which follows buldoz-aws main (G1: regenerated once buldoz-aws#39 merges)
-    **dict.fromkeys(
-        ["NativeRead", "UsersUnderTest", "GroupsUnderTest", "ReceiptRulesUnderTest", "NetworkAclsUnderTest",
-         "NetworkAclVpcs", "DocDbClustersUnderTest", "DocDbDefaultGroups"],
-        "g1: native-only types (buldoz-aws#39), needed by the batch's run before it merges; "
-        "the snapshot generates them once it is on buldoz-aws main"),
 }
 
 # actions of covered statements the generated documents do not grant: what the flip to
 # "generated" removes from the runner, each on purpose (stale entries fail the test)
 NOT_GENERATED = {
-    "ec2:AuthorizeSecurityGroupEgress": "the SecurityGroup mapping serves ingress only; egress "
-                                        "rules are Phase A's SecurityGroupEgress",
-    "ec2:RevokeSecurityGroupEgress": "with AuthorizeSecurityGroupEgress above",
     "ec2:UpdateSecurityGroupRuleDescriptionsIngress": "the mapping updates rules with "
                                                       "ModifySecurityGroupRules (generated)",
+    # A1 (Ec2NetworkingUnderTest; each reason is the mapping's own permissions note)
+    "ec2:UpdateSecurityGroupRuleDescriptionsEgress": "SecurityGroupEgress changes a description "
+                                                     "through ModifySecurityGroupRules (generated)",
+    "ec2:ReplaceRoute": "the Route mapping re-creates a route on a target change; the in-place "
+                        "ReplaceRoute returns with A4 (a second native target type to test it)",
+    "ec2:ReplaceRouteTableAssociation": "both ends of an association are create-only: a change "
+                                        "re-creates it (CloudFormation has no update handler either)",
     "iam:SetDefaultPolicyVersion": "the ManagedPolicy mapping creates a new version and deletes "
                                    "the old; it never sets a default by itself",
     "logs:UntagLogGroup": "legacy tag API; the mapping uses UntagResource (generated)",
@@ -98,6 +100,14 @@ GENERATED_ONLY = {
     "iam:PutRolePermissionsBoundary": "the kept NoEscalation deny (policies.ESCALATION)",
     "iam:DeleteRolePermissionsBoundary": "the kept NoEscalation deny (policies.ESCALATION)",
     "iam:UpdateAssumeRolePolicy": "the kept NoEscalation deny (policies.ESCALATION)",
+    "iam:DeleteUserPermissionsBoundary": "the kept NoEscalation deny (policies.ESCALATION), and the "
+                                         "ceiling's BoundariesStay (the User mapping's unset)",
+    "ec2:AcceptAddressTransfer": "the kept NoAddressTransfers deny (policies.ADDRESS_TRANSFERS; the "
+                                 "EIP mapping's create when TransferAddress is set)",
+    # no deny needed: region-bound like every EC2 write (Ec2UnderTest's rule), and the runner
+    # can create no VPN gateway (no ec2:CreateVpnGateway anywhere), the account has none
+    "ec2:AttachVpnGateway": "none needed: VPCGatewayAttachment's VpnGatewayId form, region-bound",
+    "ec2:DetachVpnGateway": "none needed: with AttachVpnGateway above",
     "kms:PutKeyPolicy": "the ceiling's NoSharing (a key policy can open the key to another account)",
     "kms:CreateGrant": "the ceiling's GrantsOnlyThroughLambda (generated with kms:ViaService lambda)",
 }
@@ -112,6 +122,17 @@ WIDER_RESOURCE = {
                              "IamWritesUnderTestPathOnly caps it to group/buldoz-test/*",
     "iam:DetachUserPolicy": "user/*: a referenced user (ManagedPolicy.Users); the ceiling caps it to "
                             "user/buldoz-test/*",
+    # G1: a membership's group and a key's user are references (their names unknown to the
+    # generator, so the path and name are both * — the renderer writes group/** and user/**)
+    "iam:AddUserToGroup": "group/*: a referenced group; the kept NoUserWritesElsewhere deny "
+                          "(policies.USER_WRITES) and the ceiling cap it to group/buldoz-test/*",
+    "iam:RemoveUserFromGroup": "group/*: with AddUserToGroup above; the ceiling's "
+                               "IamWritesUnderTestPathOnly caps it to group/buldoz-test/*",
+    "iam:CreateAccessKey": "user/**: a referenced user; the kept NoUserWritesElsewhere deny and the "
+                           "ceiling's UsersUnderTestPathOnly cap it to user/buldoz-test/*",
+    "iam:UpdateAccessKey": "user/**: with CreateAccessKey above; the ceiling's "
+                           "IamWritesUnderTestPathOnly caps it to user/buldoz-test/*",
+    "iam:DeleteAccessKey": "user/**: with UpdateAccessKey above",
     "iam:PassRole": "role/*: per-service iam:PassedToService conditions (generated), and the kept "
                     "NoIamWritesElsewhere deny caps it to the test path",
     "s3:DeleteObject": "*/*: region-bound; the only non-test bucket, the state bucket, is under "
@@ -260,35 +281,38 @@ def test_every_generated_only_action_is_pinned_with_its_deny():
     for action, reason in GENERATED_ONLY.items():
         if "NoEscalation" in reason:
             assert action in policies.ESCALATION, action  # the deny every mode keeps
+        if "NoAddressTransfers" in reason:
+            assert action in policies.ADDRESS_TRANSFERS, action
 
 
 # ---- the "generated" mode's documents (main.py)
 
 
 def test_without_generated_drops_the_covered_allows_and_nothing_else():
-    documents = hand_docs()
-    covered_sids = {s["Sid"] for d in documents[:2] for s in d["Statement"]} & policies.GENERATED_COVERS
+    documents = hand_docs()  # main.py strips all six
+    covered_sids = {s["Sid"] for d in documents for s in d["Statement"]} & policies.GENERATED_COVERS
     assert covered_sids == policies.GENERATED_COVERS  # every covered Sid names a real statement
-    for document in documents[:2]:
+    for document in documents:
         stripped = policies.without_generated(document)
         kept = [s["Sid"] for s in stripped["Statement"]]
         assert not set(kept) & policies.GENERATED_COVERS
         assert [s["Sid"] for s in document["Statement"] if s["Sid"] not in policies.GENERATED_COVERS] == kept
         denies = [s["Sid"] for s in document["Statement"] if s["Effect"] == "Deny"]
         assert all(sid in kept for sid in denies)  # every deny survives the flip
-    for document in documents[2:]:  # Phase A documents are not touched by the mode
+        assert kept  # no document is left empty (IAM refuses an empty policy)
+    for document in documents[3:5]:  # A2-A5's svc and edge documents: no native type yet
         assert policies.without_generated(document) == document
 
 
 def test_the_runner_stays_under_the_managed_policy_quota():
-    """2 stripped + 3 Phase A + 1 G batches + the generated documents (2 now, 3 with G1:
-    buldoz-aws#39's generated allows were checked 12-23), within the 10 managed
-    policies a role takes by default."""
+    """The six hand-written documents (stripped, never dropped: each keeps a deny or a
+    janitor read) + the generated ones (4 with A1 and G1), within 10 managed policies a
+    role: the old default. The account's quota reads 20 (Service Quotas L-0DA4ABF3,
+    12-23), so the next batches have room; past 10, check it again before relying on it."""
     assert policies.GENERATED_RUNNER_POLICIES == generated.document_names()
     assert set(policies.GENERATED_RUNNER_POLICIES) <= policies.INFRA_NAMES
     assert all(name.startswith(f"{policies.INFRA}-") for name in policies.GENERATED_RUNNER_POLICIES)
     assert len(policies.RUNNER_POLICIES) + len(policies.GENERATED_RUNNER_POLICIES) <= 10
-    assert len(policies.RUNNER_POLICIES) + 3 <= 10  # the snapshot after G1
 
 
 # ---- currency (buldoz-aws's environment only: README § Checks)

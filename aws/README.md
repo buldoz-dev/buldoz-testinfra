@@ -327,10 +327,26 @@ allows action by action and fails on any unexplained difference;
 Rollout: `runner_allows = "generated"` in `buldoz.toml` `[config]` (or
 `BULDOZ_CONFIG_RUNNER_ALLOWS=generated` as a deploy override for one night) —
 the covered hand-written statements (`policies.GENERATED_COVERS`) are dropped
-and the generated documents attached; every deny, the infra statements, the
-janitor's reads and Phase A stay hand-written either way. Default `hand`; flip
-back the same way if a generated night turns red. After green nights, a later
-change removes the hand-written native-type statements for good.
+from every runner document and the generated documents attached; every deny,
+the infra statements, the janitor's reads and the Phase A types not native yet
+stay hand-written either way. Default `hand`; flip back the same way if a
+generated night turns red. After green nights, a later change removes the
+hand-written native-type statements for good (next: buldoz-aws provides
+them, with the janitor's types).
+
+The live runner has carried `runner-gen-1`/`-2` since the 12-21 trial, so a
+`hand` deploy plans their deletion and the guard refuses it (nights of 12-22
+and 12-23). A `generated` deploy keeps them (same names, paths and
+descriptions: documents updated in place) and adds `runner-gen-3`/`-4`.
+
+Batches A1 (buldoz-aws#37) and G1 (#39) are covered too: the snapshot is
+generated from a buldoz-aws tree holding main and both pull requests (its PR
+names the heads), so their real-AWS runs work under `generated` before they
+merge. Regenerate it whenever either pull request changes, and once more from
+main after both merged (the currency test then passes from a plain buldoz-aws
+checkout). The documents: 4 managed policies of at most 6,144 characters
+(the largest ~6,020 with the sentinels, ~5,940 deployed), 6 + 4 = 10 on the
+runner role (the account's quota: 20).
 
 ### G1: ceiling v7 (root change set)
 
@@ -373,7 +389,8 @@ unchanged). Anything else: do not execute, `delete-change-set`. Then
 `execute-change-set` and `wait stack-update-complete` as in MIGRATION.md § 2.
 
 The runner's side (`policies.runner_native_policy`, managed policy
-`buldoz-nightly-runner-native`, attached whatever `runner_allows` says; the
+`buldoz-nightly-runner-native`: all of G1 under `hand`, the janitor's reads and
+the denies under `generated`, where the snapshot grants the rest; the
 janitor's G1 types) comes with the next deploy. Either order works (the
 runner's statements are dead until the ceiling allows them, the ceiling opens
 nothing the runner's own documents still deny); the batch run needs both.
