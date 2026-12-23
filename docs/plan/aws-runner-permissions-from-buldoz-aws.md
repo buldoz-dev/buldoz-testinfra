@@ -1,7 +1,7 @@
 # AWS runner permissions and janitor types from buldoz-aws
 
-**Status: design (proposal), 12-23.** Antoine decided the direction on 12-23. The
-◆ items need his decision. Builds on M7.5, the generated runner allows
+**Status: design, decided 12-23** (direction and ◆1–◆8: Antoine, 12-23; see
+§ Decisions). Builds on M7.5, the generated runner allows
 (`aws/generated.py`, [aws/README.md](../../aws/README.md) § Generated runner
 allows), which in turn builds on buldoz-aws M7.4 (the provider's declared
 permissions, buldoz-aws `docs/plan/m7-aws-permissions.md`).
@@ -22,7 +22,7 @@ generic machinery:
 | the kept **denies** (`NoEscalation`, `TestRolesBounded`, `TestUsersBounded`, `NoIamWritesElsewhere`, `NoUserWritesElsewhere`, `AttachTestPoliciesOnly`, `AttachNoInfrastructurePolicy`, `NoBucketExposure`, `NoAddressTransfers`, `HandsOffTheInfrastructure`) | per-type janitor types: aws-nuke resource types, the property carrying the name or path, and their list calls |
 | the **escalation test** and the scope gate, run against whatever buldoz-aws provides | the generator itself (moved out of `aws/generated.py`) and its currency test |
 | the infra statements (App key, own logs, own builds), the Cloud Control caller statement, the Phase A types not native yet | |
-| generic machinery: deploy (plan → guard → apply), nightly, sweep, janitor engine (filters, guard, aws-nuke pin), report | |
+| generic machinery: deploy (plan → guard → apply), nightly, sweep, janitor engine (filters, guard; runs the aws-nuke version buldoz-aws pins, ◆5), report | |
 
 ## Today (after buldoz-testinfra#7)
 
@@ -79,7 +79,7 @@ regenerate-from-a-throwaway-tree step.
   with its docstring.
 - **janitor**: declared per sampled type in its samples file (new key
   `janitor:`, test data like the rest of the sample, never shipped), for the
-  aws-nuke version testinfra pins (◆5). A buldoz-aws test fails when a sampled
+  aws-nuke version buldoz-aws pins (◆5: the pin moves to buldoz-aws). A buldoz-aws test fails when a sampled
   type has no `janitor:` entry and no `janitor_untested: <reason>` (types whose
   objects go with another one: routes with their table, entries with their
   ACL). Which aws-nuke type removes an object, and which property carries its
@@ -118,7 +118,7 @@ alternative (a pin file in testinfra).
   buldoz-aws checkout, `PROVIDER_REF`), plus the hand-written entries that
   remain (Phase A not native, the M4 infra types until then). The engine stays
   here: scope filters from `policies.PREFIX`/`ROLE_PATH`, the allowlist
-  (`PROTECTED`), the plain-Python guard, `MAX_REMOVALS`, the aws-nuke pin.
+  (`PROTECTED`), the plain-Python guard, `MAX_REMOVALS`. The aws-nuke version pin moves to buldoz-aws (◆5): testinfra runs the version the consumed buldoz-aws commit names.
 - `policies.py`: what remains is the infra statements, the janitor-shared
   account-wide reads not tied to a type (`sts:GetCallerIdentity`,
   `tag:GetResources`, …), `CloudControl`, `TestIamPassRole` while Phase A
@@ -287,7 +287,7 @@ go. So do the buldoz-aws ones that touch what the deploy applies (2, 4), per
 - **buldoz-aws:** artifact currency (`--check`); every sampled type has
   `janitor:` or a reason; the janitor entries name aws-nuke types of the
   pinned version (checked against that version's resource list, vendored with
-  the pin, ◆5); the artifact's documents render without `not_rendered`; the
+  the pin in buldoz-aws, ◆5); the artifact's documents render without `not_rendered`; the
   first artifact equals testinfra#7's snapshot (step 2 only); the gate job.
 - **buldoz-testinfra:** the gate on a fixture artifact. That includes
   negative fixtures: an artifact allowing `iam:CreateRole` without the
@@ -303,6 +303,34 @@ go. So do the buldoz-aws ones that touch what the deploy applies (2, 4), per
 - **Real AWS:** the first night on the artifact path, then one batch run (◆2).
   The night's AccessDenied lines are the sufficiency check that M7.4 left
   to M7.5.
+
+## Decisions (Antoine, 12-23)
+
+1. **◆1 Commit consumed:** buldoz-aws `main` at deploy time, recorded in the
+   deploy's status. No testinfra PR per batch.
+2. **◆2 Batch runs before merge:** batch deploy with the union of main's and
+   the head's artifacts (one root change set: the batch starter may start the
+   deploy project).
+3. **◆3 Shrinking artifacts:** the destructive guard allows deletes of
+   `runner-gen-<n>` documents only; the runner role stays `protect`-ed and
+   every other delete is still refused.
+4. **◆4 Scope check:** probe-based (reach is checked, not per-action
+   allowlists); buldoz-aws may add capped wide statements without a testinfra
+   PR.
+5. **◆5 aws-nuke:** the version pin **moves to buldoz-aws**, next to the
+   janitor types it declares (with the vendored resource list of that
+   version); testinfra's janitor engine runs the version the consumed
+   buldoz-aws commit names.
+6. **◆6 Growth:** no change now; decide when the count nears 16 (service
+   wildcards, one document per service family, or a second runner role).
+7. **◆7 Removal** of the hand-written native statements: after 3 green nights
+   plus one green batch run on the artifact path.
+8. **◆8 Review:** none beyond buldoz-aws's CI. buldoz-aws PRs that change the
+   runner permissions merge on green CI like any other; the ceiling (root,
+   Antoine's approval) and the gate are the boundary; the deploy status lists
+   added actions.
+
+<details><summary>The options as proposed</summary>
 
 ## Decisions (◆)
 
@@ -339,3 +367,5 @@ go. So do the buldoz-aws ones that touch what the deploy applies (2, 4), per
   deploy status lists added actions (recommended; the decided goal); (b)
   Antoine's go on PRs that change `runner-permissions.json`'s documents, like
   testinfra PRs. (b) keeps today's review but slows batches.
+
+</details>
