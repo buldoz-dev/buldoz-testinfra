@@ -19,15 +19,16 @@ stack = "test-infra"
 [registries]
 aws = { path = "../../buldoz-aws/packages/buldoz-aws/src/buldoz_aws/bundle" }
 
-# M7.5 rollout (engine 18 § Build order; aws/generated.py): the owner flips this to
-# "generated" once the diff test's picture is accepted — the runner then gets the
-# provider-generated allow documents (aws/generated-allows.json) instead of the
-# hand-written native-type allows (policies.py GENERATED_COVERS; denies, infra
-# statements and Phase A stay hand-written). Default "hand". Flip back the same way
-# if a generated night turns red; the hand-written statements are removed for good
-# in a later change, after green nights.
+# M7.5 rollout (engine 18 § Build order; aws/generated.py): "generated" since 12-23
+# (Antoine: runner permissions come from buldoz-aws, docs/plan/
+# aws-runner-permissions-from-buldoz-aws.md) — the runner gets the provider-generated
+# allow documents (aws/generated-allows.json) instead of the hand-written native-type
+# allows (policies.py GENERATED_COVERS; denies, infra statements and Phase A stay
+# hand-written). The first generated deploy (12-23, override) applied runner-gen-1..4
+# and runner-native-policy; "hand" now plans deleting them, which the guard refuses.
+# The hand-written statements are removed for good after 3 green nights + 1 batch run.
 [config]
-# runner_allows = "generated"
+runner_allows = "generated"
 
 [providers]
 # pass_env: a `command` provider gets only what it is given (engine 13 § Provider

@@ -54,7 +54,7 @@ project_arn = f"arn:aws:codebuild:{region}:{account}:project/{project_name}"
 logs = aws.logs.LogGroup("logs", log_group_name=log_group_name, retention_in_days=30)
 
 # ---- M7.5 rollout switch (buldoz.toml [config], or BULDOZ_CONFIG_RUNNER_ALLOWS on a
-# manual deploy): "hand" (default) attaches exactly the six hand-written documents;
+# manual deploy): "hand" (the fallback; buldoz.toml sets "generated" since 12-23) attaches exactly the six hand-written documents;
 # "generated" drops the Allow statements the provider-generated documents cover
 # (policies.GENERATED_COVERS: the native types', batches A1 and G1 included) from every
 # runner document and attaches aws/generated-allows.json instead — denies, infra
