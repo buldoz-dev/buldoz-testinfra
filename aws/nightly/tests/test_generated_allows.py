@@ -147,7 +147,9 @@ WIDER_RESOURCE = {
                                        "name is unknown to the generator, unlike the hand-written "
                                        "*bdzt* scope)",
     "lambda:UpdateEventSourceMapping": "resource any: with CreateEventSourceMapping above",
-    "lambda:DeleteEventSourceMapping": "resource any: with CreateEventSourceMapping above",
+    "lambda:DeleteEventSourceMapping": "resource any: with CreateEventSourceMapping above, ArnLikeIfExists "
+                                       "(a mapping being deleted or gone has no lambda:FunctionArn, night "
+                                       "of 12-23)",
     "kms:CreateKey": "resource any (keys have no name): region-bound, as the hand-written "
                      "KeysUnderTest statement is",
 }

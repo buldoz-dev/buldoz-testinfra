@@ -92,18 +92,21 @@ def _like(pattern: str, value: str, case: bool = True) -> bool:
 
 def _condition(condition: dict[str, Any], context: dict[str, str]) -> bool:
     for operator, keys in condition.items():
+        # <op>IfExists: true when the key is absent, <op> otherwise
+        if_exists = operator.endswith("IfExists")
+        base = operator.removesuffix("IfExists")
         for key, wanted in keys.items():
             wanted, value = _list(wanted), context.get(key)
-            if operator == "Null":
+            if base == "Null":
                 if (value is None) != (str(wanted[0]).lower() == "true"):
                     return False
                 continue
-            negated = "Not" in operator
+            negated = "Not" in base
             if value is None:
-                if not negated:
+                if not negated and not if_exists:
                     return False
                 continue
-            like = operator.replace("Not", "") in ("StringLike", "ArnLike", "ArnEquals")
+            like = base.replace("Not", "") in ("StringLike", "ArnLike", "ArnEquals")
             hit = any(_like(w, value) if like else w == value for w in wanted)
             if hit == negated:
                 return False
@@ -429,6 +432,12 @@ def test_the_evaluator_reads_negations_and_absent_keys():
     bounded = Principal("arn:aws:iam::1:role/r", [deny], {"Statement": [
         {"Effect": "Allow", "Action": "s3:*", "Resource": "*"}]})
     assert bounded.may("s3:GetObject", "arn:aws:s3:::b/k") and not bounded.may("sqs:CreateQueue")
+    if_exists = Principal("arn:aws:iam::1:role/r", [{"Statement": [
+        {"Effect": "Allow", "Action": "lambda:DeleteEventSourceMapping", "Resource": "*",
+         "Condition": {"ArnLikeIfExists": {"lambda:FunctionArn": "arn:aws:lambda:*:*:function:bdzt-*"}}}]}])
+    assert if_exists.may("lambda:DeleteEventSourceMapping")  # no key: allowed
+    assert if_exists.may("lambda:DeleteEventSourceMapping", **{"lambda:FunctionArn": "arn:aws:lambda:r:1:function:bdzt-f"})
+    assert not if_exists.may("lambda:DeleteEventSourceMapping", **{"lambda:FunctionArn": "arn:aws:lambda:r:1:function:x"})
 
 
 # ---- M7.5: the runner under the generated documents (main.py, runner_allows = "generated").
@@ -544,6 +553,28 @@ def test_a1_works_under_the_generated_documents(generated_runner):
     assert generated_runner.may("lambda:GetEventSourceMapping", "*",  # the 12-21 trial's denial
                                 **{"lambda:FunctionArn": f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:bdzt-f"})
     assert not generated_runner.may("ec2:CreateRouteTable", f"arn:aws:ec2:eu-west-1:{ACCOUNT}:vpc/vpc-1",
+                                    **{"aws:RequestedRegion": "eu-west-1"})
+
+
+def test_the_12_23_denials_are_granted_under_the_generated_documents(generated_runner):
+    """The real-AWS denials of 12-23 under the generated documents: Get and Delete of an
+    event source mapping being deleted or gone (no lambda:FunctionArn in the request: Get
+    unscoped, Delete ArnLikeIfExists), A1's CreateVpcEndpoint on a gateway endpoint's
+    route tables (and the interface attachments, ModifyVpcEndpoint's too) and
+    DisassociateRouteTable on the subnet."""
+    function = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:bdzt-f"
+    assert generated_runner.may("lambda:GetEventSourceMapping", "*")
+    assert generated_runner.may("lambda:DeleteEventSourceMapping", "*")
+    assert generated_runner.may("lambda:DeleteEventSourceMapping", "*", **{"lambda:FunctionArn": function})
+    assert generated_runner.may("lambda:UpdateEventSourceMapping", "*", **{"lambda:FunctionArn": function})
+    assert not generated_runner.may("lambda:UpdateEventSourceMapping", "*")  # Update sends the function
+    ec2 = f"arn:aws:ec2:{REGION}:{ACCOUNT}"
+    for action in ("ec2:CreateVpcEndpoint", "ec2:ModifyVpcEndpoint"):
+        for attachment in ("route-table/rtb-1", "subnet/subnet-1", "security-group/sg-1"):
+            assert generated_runner.may(action, f"{ec2}:{attachment}"), (action, attachment)
+    assert generated_runner.may("ec2:DisassociateRouteTable", f"{ec2}:subnet/subnet-1")
+    assert generated_runner.may("ec2:DisassociateRouteTable", f"{ec2}:route-table/rtb-1")
+    assert not generated_runner.may("ec2:CreateVpcEndpoint", f"arn:aws:ec2:eu-west-1:{ACCOUNT}:route-table/rtb-1",
                                     **{"aws:RequestedRegion": "eu-west-1"})
 
 

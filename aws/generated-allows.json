@@ -1,7 +1,7 @@
 {
   "//": "generated runner allows (M7.5): aws/generated.py --write, from the buldoz-aws checkout's environment; do not edit by hand",
   "meta": {
-    "mappings": "0f2f6c87abe6abfa6f7711c48f9592d74c62d854f22a58d166d675b6f0972bfb",
+    "mappings": "b0ac5b1330d1852b7c0415c780a9e4ed070c17e74eddafa5426cd342c319abad",
     "service_reference": "7f2e6f0db355f43fee893118f628baf3734d74dd0ad3ed609e7537f2e0a66145",
     "account": "111111111111",
     "region": "zz-sentinel-1"
@@ -93,10 +93,12 @@
               "ec2:CreateRoute",
               "ec2:CreateRouteTable",
               "ec2:CreateTags",
+              "ec2:CreateVpcEndpoint",
               "ec2:DeleteRoute",
               "ec2:DeleteRouteTable",
               "ec2:DeleteTags",
-              "ec2:DisassociateRouteTable"
+              "ec2:DisassociateRouteTable",
+              "ec2:ModifyVpcEndpoint"
             ],
             "Resource": "arn:aws:ec2:zz-sentinel-1:111111111111:route-table/*",
             "Condition": {
@@ -114,9 +116,12 @@
               "ec2:AssociateRouteTable",
               "ec2:CreateSubnet",
               "ec2:CreateTags",
+              "ec2:CreateVpcEndpoint",
               "ec2:DeleteSubnet",
               "ec2:DeleteTags",
-              "ec2:ModifySubnetAttribute"
+              "ec2:DisassociateRouteTable",
+              "ec2:ModifySubnetAttribute",
+              "ec2:ModifyVpcEndpoint"
             ],
             "Resource": "arn:aws:ec2:zz-sentinel-1:111111111111:subnet/*",
             "Condition": {
@@ -200,9 +205,11 @@
               "ec2:AuthorizeSecurityGroupIngress",
               "ec2:CreateSecurityGroup",
               "ec2:CreateTags",
+              "ec2:CreateVpcEndpoint",
               "ec2:DeleteSecurityGroup",
               "ec2:DeleteTags",
               "ec2:ModifySecurityGroupRules",
+              "ec2:ModifyVpcEndpoint",
               "ec2:RevokeSecurityGroupEgress",
               "ec2:RevokeSecurityGroupIngress"
             ],
@@ -797,8 +804,6 @@
             "Effect": "Allow",
             "Action": [
               "lambda:CreateEventSourceMapping",
-              "lambda:DeleteEventSourceMapping",
-              "lambda:GetEventSourceMapping",
               "lambda:UpdateEventSourceMapping"
             ],
             "Resource": "*",
@@ -842,6 +847,24 @@
           },
           {
             "Sid": "AllLambda4",
+            "Effect": "Allow",
+            "Action": "lambda:DeleteEventSourceMapping",
+            "Resource": "*",
+            "Condition": {
+              "ArnLikeIfExists": {
+                "lambda:FunctionArn": [
+                  "arn:aws:lambda:zz-sentinel-1:111111111111:function:*"
+                ]
+              },
+              "StringEquals": {
+                "aws:RequestedRegion": [
+                  "zz-sentinel-1"
+                ]
+              }
+            }
+          },
+          {
+            "Sid": "AllLambda5",
             "Effect": "Allow",
             "Action": [
               "lambda:ListTags",
@@ -912,6 +935,7 @@
               "ec2:DescribeVpnGateways",
               "kms:CreateKey",
               "kms:ListKeys",
+              "lambda:GetEventSourceMapping",
               "lambda:ListEventSourceMappings",
               "lambda:ListFunctions",
               "logs:DescribeLogGroups",
@@ -1078,7 +1102,15 @@
                 ]
               }
             }
-          },
+          }
+        ]
+      }
+    },
+    {
+      "name": "buldoz-nightly-runner-gen-4",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
           {
             "Sid": "AllScheduler1",
             "Effect": "Allow",
@@ -1096,15 +1128,7 @@
                 ]
               }
             }
-          }
-        ]
-      }
-    },
-    {
-      "name": "buldoz-nightly-runner-gen-4",
-      "policy": {
-        "Version": "2012-10-17",
-        "Statement": [
+          },
           {
             "Sid": "AllScheduler2",
             "Effect": "Allow",

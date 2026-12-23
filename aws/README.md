@@ -329,7 +329,7 @@ Rollout: `runner_allows = "generated"` in `buldoz.toml` `[config]` (or
 the covered hand-written statements (`policies.GENERATED_COVERS`) are dropped
 from every runner document and the generated documents attached; every deny,
 the infra statements, the janitor's reads and the Phase A types not native yet
-stay hand-written either way. Default `hand`; flip back the same way if a
+stay hand-written either way. Default `generated` since 12-23 (was `hand`); flip back the same way (with `BULDOZ_DEPLOY_ALLOW_DESTRUCTIVE=1`: `hand` deletes the generated documents) if a
 generated night turns red. After green nights, a later change removes the
 hand-written native-type statements for good (next: buldoz-aws provides
 them, with the janitor's types).
