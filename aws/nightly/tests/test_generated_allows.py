@@ -71,7 +71,9 @@ NOT_GENERATED = {
     "iam:SetDefaultPolicyVersion": "the ManagedPolicy mapping creates a new version and deletes "
                                    "the old; it never sets a default by itself",
     "logs:UntagLogGroup": "legacy tag API; the mapping uses UntagResource (generated)",
-    "logs:ListTagsLogGroup": "legacy tag API; the mapping uses ListTagsForResource (generated)",
+    "logs:ListTagsLogGroup": "legacy tag API; the mapping uses ListTagsForResource (generated), and "
+                             "so does the LogGroup sample's verify since the M7.5 trial (12-21: "
+                             "AccessDenied under the generated documents); the hand side keeps it",
     "lambda:GetFunctionConcurrency": "the read is GetFunction/GetFunctionConfiguration, which "
                                      "return the concurrency",
 }
@@ -111,9 +113,13 @@ WIDER_RESOURCE = {
     "lambda:AddPermission": "function:*: region-bound; the ceiling's FunctionsForServicesOnly "
                             "caps the principal (the hand-written condition's job)",
     "lambda:RemovePermission": "function:*: region-bound, a referenced function",
-    "lambda:CreateEventSourceMapping": "resource any (an ESM has no ARN at create): region-bound; "
-                                       "the hand-written statement's lambda:FunctionArn condition "
-                                       "is not derived",
+    "lambda:CreateEventSourceMapping": "resource any (AWS authorizes the mapping actions on *, "
+                                       "M7.5 trial 12-21): region-bound, ArnLike lambda:FunctionArn "
+                                       "on function:* (the sample's function is a reference: its "
+                                       "name is unknown to the generator, unlike the hand-written "
+                                       "*bdzt* scope)",
+    "lambda:UpdateEventSourceMapping": "resource any: with CreateEventSourceMapping above",
+    "lambda:DeleteEventSourceMapping": "resource any: with CreateEventSourceMapping above",
     "kms:CreateKey": "resource any (keys have no name): region-bound, as the hand-written "
                      "KeysUnderTest statement is",
 }
