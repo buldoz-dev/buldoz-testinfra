@@ -332,6 +332,52 @@ janitor's reads and Phase A stay hand-written either way. Default `hand`; flip
 back the same way if a generated night turns red. After green nights, a later
 change removes the hand-written native-type statements for good.
 
+### G1: ceiling v7 (root change set)
+
+Batch G1 (buldoz-aws#39: IAM users, access keys and groups, SES receipt rules,
+EC2 network ACLs, DocumentDB) needs two things the deploy job cannot do itself:
+
+- **The ceiling v7** (`bootstrap.cfn.yaml`): `group/buldoz-test/*` joins
+  `IamWritesUnderTestPathOnly`; `iam:CreateAccessKey` moves from
+  `NoUsersNorKeys` (everywhere) to `UsersUnderTestPathOnly` (outside
+  `user/buldoz-test/*`); `EveryNewRoleBounded` becomes
+  `EveryNewRoleAndUserBounded` (`iam:CreateUser` too); new `TestUsersNeverAct`
+  denies every call a bounded IAM user signs, so a test user's key is inert.
+- **The RDS service-linked role**, once: `AWSServiceRoleForRDS` does not exist
+  in the account (read 12-23), and DocumentDB (like RDS) creates it on first
+  use with the caller's `iam:CreateServiceLinkedRole`, which the ceiling
+  denies (`IamWritesUnderTestPathOnly`).
+
+As root (`P`, `T` as in [MIGRATION.md](MIGRATION.md) § 2):
+
+```sh
+aws iam create-service-linked-role "${P[@]}" --aws-service-name rds.amazonaws.com
+CS=(--stack-name buldoz-bootstrap --change-set-name g1-ceiling-v7)
+aws cloudformation create-change-set "${P[@]}" "${CS[@]}" --template-body "file://$T" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameters ParameterKey=GitHubOwner,UsePreviousValue=true ParameterKey=TestInfraRepo,UsePreviousValue=true \
+    ParameterKey=ProviderRepo,UsePreviousValue=true ParameterKey=EngineRepo,UsePreviousValue=true \
+    ParameterKey=PythonRepo,UsePreviousValue=true ParameterKey=BuildArch,UsePreviousValue=true \
+    ParameterKey=ProviderOidcSubject,UsePreviousValue=true
+aws cloudformation wait change-set-create-complete "${P[@]}" "${CS[@]}"
+aws cloudformation describe-change-set "${P[@]}" "${CS[@]}" --output table \
+  --query 'Changes[].ResourceChange.[Action,LogicalResourceId,ResourceType,Replacement,join(`,`,Scope)]'
+aws cloudformation describe-change-set "${P[@]}" "${CS[@]}" --output table \
+  --query 'Changes[].ResourceChange.Details[].Target.[Attribute,Name,RequiresRecreation]'
+```
+
+Expected: **one row, `Modify | Ceiling | AWS::IAM::ManagedPolicy | False |
+Properties`**, detail `Properties | PolicyDocument | Never` (a new default
+version of `buldoz-bootstrap-ceiling`, v7; the name and description are
+unchanged). Anything else: do not execute, `delete-change-set`. Then
+`execute-change-set` and `wait stack-update-complete` as in MIGRATION.md § 2.
+
+The runner's side (`policies.runner_native_policy`, managed policy
+`buldoz-nightly-runner-native`, attached whatever `runner_allows` says; the
+janitor's G1 types) comes with the next deploy. Either order works (the
+runner's statements are dead until the ceiling allows them, the ceiling opens
+nothing the runner's own documents still deny); the batch run needs both.
+
 ### Optional ceiling change (not applied)
 
 Every night the janitor's aws-nuke logs four `AccessDenied` lines: listing

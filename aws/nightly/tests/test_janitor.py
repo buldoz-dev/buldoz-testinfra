@@ -215,6 +215,26 @@ LEFT_BY_TESTS = [
     obj("RDSDBSubnetGroup", "bdzt-subnets-1a2b", Name="bdzt-subnets-1a2b"),
     obj("EKSCluster", "bdzt-eks-1a2b", Name="bdzt-eks-1a2b"),
     obj("EKSNodegroup", "bdzt-eks-1a2b:ng-1", Cluster="bdzt-eks-1a2b", Profile="ng-1"),
+    # G1 (buldoz-aws#39), as aws-nuke v3.69.1 lists them (resources/iam-user*.go, iam-group*.go,
+    # ses-receiptrulesets.go, ec2-network-acls.go, docdb-cluster.go)
+    obj("IAMUser", "bdztkit-1a2b-user", Name="bdztkit-1a2b-user", Path=policies.ROLE_PATH, HasPermissionBoundary="true",
+        PermissionBoundaryARN=f"arn:aws:iam::{ACCOUNT}:policy/buldoz-bootstrap-ceiling",  # the boundary keeps nothing
+        **{"tag:buldoz:stack": "kit-1a2b"}),
+    obj("IAMUserAccessKey", "bdztkit-1a2b-user -> AKIAEXAMPLE1A2B", UserName="bdztkit-1a2b-user",
+        AccessKeyID="AKIAEXAMPLE1A2B"),
+    obj("IAMUserPolicy", "bdztkit-1a2b-user -> read-logs"),  # no properties: the legacy string
+    obj("IAMUserPolicyAttachment", "bdztkit-1a2b-user -> bdzt-policy-1a2b", UserName="bdztkit-1a2b-user",
+        PolicyName="bdzt-policy-1a2b", PolicyArn=f"arn:aws:iam::{ACCOUNT}:policy/buldoz-test/bdzt-policy-1a2b"),
+    obj("IAMUserGroupAttachment", "bdztkit-1a2b-user -> bdztkit-1a2b-group", UserName="bdztkit-1a2b-user",
+        GroupName="bdztkit-1a2b-group"),
+    obj("IAMGroup", "bdztkit-1a2b-group", Name="bdztkit-1a2b-group", Path=policies.ROLE_PATH, ID="AGPAEXAMPLE"),
+    obj("IAMGroupPolicy", "bdztkit-1a2b-group -> read-logs"),
+    obj("IAMGroupPolicyAttachment", "bdztkit-1a2b-group -> bdzt-policy-1a2b", GroupName="bdztkit-1a2b-group",
+        PolicyName="bdzt-policy-1a2b", PolicyArn=f"arn:aws:iam::{ACCOUNT}:policy/buldoz-test/bdzt-policy-1a2b"),
+    obj("SESReceiptRuleSet", "bdztkit-1a2b-ruleset"),  # no properties: the legacy string
+    obj("EC2NetworkACL", "acl-0a1b2c3d4e5f60718", ID="acl-0a1b2c3d4e5f60718", OwnerID=ACCOUNT,
+        **{"tag:buldoz:stack": "kit-1a2b"}),
+    obj("DocDBCluster", "bdztkit-1a2b-docdb", ID="bdztkit-1a2b-docdb", DeletionProtection="false"),
 ]
 
 # Outside the runner's reach (no test prefix, another path): the scope keeps them.
@@ -240,6 +260,17 @@ OUT_OF_SCOPE = [
     obj("EKSNodegroup", "someones-eks:ng-1", Cluster="someones-eks", Profile="ng-1"),
     obj("IAMOpenIDConnectProvider", f"arn:aws:iam::{ACCOUNT}:oidc-provider/accounts.example.com",
         Arn=f"arn:aws:iam::{ACCOUNT}:oidc-provider/accounts.example.com"),
+    # G1: users and groups without the prefix or outside the test path, others' rule sets, clusters
+    obj("IAMUser", "admin", Name="admin", Path="/"),
+    obj("IAMUser", "bdzt-elsewhere", Name="bdzt-elsewhere", Path="/team/"),
+    obj("IAMUserAccessKey", "admin -> AKIAEXAMPLEADMIN", UserName="admin", AccessKeyID="AKIAEXAMPLEADMIN"),
+    obj("IAMUserPolicy", "admin -> inline"),
+    obj("IAMUserGroupAttachment", "admin -> admins", UserName="admin", GroupName="admins"),
+    obj("IAMGroup", "admins", Name="admins", Path="/", ID="AGPAEXAMPLE2"),
+    obj("IAMGroupPolicyAttachment", "admins -> AdministratorAccess", GroupName="admins",
+        PolicyName="AdministratorAccess", PolicyArn="arn:aws:iam::aws:policy/AdministratorAccess"),
+    obj("SESReceiptRuleSet", "inbound-mail"),
+    obj("DocDBCluster", "someones-docdb", ID="someones-docdb", DeletionProtection="true"),
 ]
 
 
@@ -353,7 +384,8 @@ def test_every_write_statement_of_the_runner_has_its_types():
                                         ceiling_arn="arn:c"), policies.runner_infra_policy(account=ACCOUNT, region=REGION),
                  policies.runner_net_policy(account=ACCOUNT, region=REGION),
                  policies.runner_svc_policy(account=ACCOUNT, region=REGION),
-                 policies.runner_edge_policy(account=ACCOUNT, region=REGION)]
+                 policies.runner_edge_policy(account=ACCOUNT, region=REGION),
+                 policies.runner_native_policy(account=ACCOUNT, region=REGION, ceiling_arn="arn:c")]
     reads = ("Get", "List", "Describe", "View", "BatchGet")
     not_types = {"CloudControl": "the same service permissions as the types",
                  "GitHubApp": "reads the App's key", "OwnLogs": "the job's own log streams",
@@ -362,7 +394,10 @@ def test_every_write_statement_of_the_runner_has_its_types():
                  "MappingTags": "tags only",
                  "RegionalCreates": "creates what CertificatesUnderTest, CognitoUnderTest and EksUnderTest remove",
                  "GlobalCreates": "creates what ZonesUnderTest and CloudFrontUnderTest remove",
-                 "EcsTaskDefinitionLifecycle": "deregisters what EcsUnderTest registers"}
+                 "EcsTaskDefinitionLifecycle": "deregisters what EcsUnderTest registers",
+                 "NetworkAclVpcs": "CreateNetworkAcl's check on the VPC: creates what NetworkAclsUnderTest removes",
+                 "DocDbDefaultGroups": "CreateDBCluster's check on the default groups: creates what "
+                                       "DocDbClustersUnderTest removes"}
     writes = {s["Sid"] for d in documents for s in d["Statement"] if s["Effect"] == "Allow"
               and any(not a.split(":")[1].startswith(reads) for a in ([s["Action"]] if isinstance(s["Action"], str)
                                                                        else s["Action"]))}
@@ -372,7 +407,13 @@ def test_every_write_statement_of_the_runner_has_its_types():
 def test_the_runner_may_make_the_janitors_list_calls():
     """aws-nuke's list calls for the janitor's types (resources/*.go, v3.69.1)."""
     allowed = set(policies.READS) | set(policies.INFRA_READS) | set(policies.BUCKET_READS) \
-        | set(policies.NET_READS) | set(policies.SVC_READS) | set(policies.EDGE_READS)
+        | set(policies.NET_READS) | set(policies.SVC_READS) | set(policies.EDGE_READS) | set(policies.NATIVE_READS)
+    # G1 listers: users (GetUser for tags and boundary), keys, inline and attached policies,
+    # memberships, groups; the rule sets and the active one (never deleted); network ACLs
+    # (ec2:Describe*) and DocumentDB clusters (rds:Describe*, rds:ListTagsForResource)
+    assert {"iam:ListUsers", "iam:GetUser", "iam:ListAccessKeys", "iam:ListUserTags", "iam:ListUserPolicies",
+            "iam:ListAttachedUserPolicies", "iam:ListGroupsForUser", "iam:ListGroups", "iam:ListGroupPolicies",
+            "iam:ListAttachedGroupPolicies", "ses:ListReceiptRuleSets", "ses:DescribeActiveReceiptRuleSet"} <= allowed
     # Phase A listers (wildcards where the family's reads are one pattern); API Gateway's
     # lister reads with apigateway:GET, granted on the region's paths (ApisUnderTest)
     assert {"autoscaling:Describe*", "elasticloadbalancing:Describe*", "rds:Describe*", "dynamodb:Describe*",
@@ -398,6 +439,26 @@ def test_the_runner_may_make_the_janitors_list_calls():
             "budgets:ListTagsForResource"} <= allowed
     # KMS reads not in READS are granted with the keys under test (region-bound)
     assert {"kms:DescribeKey", "kms:ListResourceTags", "kms:ScheduleKeyDeletion"} <= set(policies.KEYS_UNDER_TEST)
+
+
+def test_the_ceiling_as_a_boundary_keeps_nothing_but_names_still_do():
+    """A test user names the ceiling as its boundary (PermissionBoundaryARN): not a reason
+    for the guard; the same ARN anywhere else, or another bootstrap name there, still is."""
+    ceiling = f"arn:aws:iam::{ACCOUNT}:policy/buldoz-bootstrap-ceiling"
+    user = {"type": "IAMUser", "name": "bdzt-u", "state": "new",
+            "props": {"Name": "bdzt-u", "Path": policies.ROLE_PATH, "PermissionBoundaryARN": ceiling}}
+    assert janitor.guard(user) is None
+    assert janitor.guard({**user, "name": "buldoz-bootstrap-u"})
+    assert janitor.guard({**user, "props": {**user["props"], "PermissionBoundaryARN": ceiling + "-x"}})
+    assert janitor.guard({**user, "props": {**user["props"], "PolicyArn": ceiling}})
+
+
+def test_users_are_deleted_with_their_boundary_on(config):
+    """aws-nuke's IAMUser removes a user's permissions boundary before DeleteUser unless
+    IgnorePermissionBoundary is set; the ceiling's BoundariesStay denies that call (and
+    DeleteUser does not need it)."""
+    assert config["settings"] == {"IAMUser": {"IgnorePermissionBoundary": True}}
+    assert "iam:DeleteUserPermissionsBoundary" in policies.ESCALATION
 
 
 def test_an_emulator_endpoint_must_be_local():

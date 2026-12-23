@@ -11,8 +11,12 @@ ceiling) may:
   with the ceiling as permissions boundary: the ceiling itself denies any other
   ``CreateRole``, so bounded roles create bounded roles), attach only those
   policies, pass those roles only to CodeBuild, Scheduler and Lambda; no boundary
-  change, no users or keys, no ``sts:AssumeRole``. Whatever permissions a test
-  role gets, the ceiling caps it;
+  change, no ``sts:AssumeRole``. Whatever permissions a test role gets, the
+  ceiling caps it;
+- create IAM users (with the ceiling as boundary), their access keys and IAM
+  groups under ``/buldoz-test/`` only, names carrying the prefix (G1); never a
+  password. A test user can call nothing (the ceiling's ``TestUsersNeverAct``),
+  so its key is inert;
 - read every object of the types it lists (roles, buckets' configuration,
   topics, keys): finding the owned ones reads them all, and one unreadable
   object makes the list incomplete (``--strict`` refuses, rebuild and the
@@ -60,8 +64,11 @@ RUNNER_ROLE = f"{INFRA}-runner"  # the nightly project's role; its managed polic
 # ELBv2 (A1, A5); svc = IAM additions, KMS alias, SSM, SNS subscriptions, Events, CloudWatch,
 # ECR, DynamoDB, ECS, API Gateway (A2, A3); edge = Route 53, ACM, CloudFront, Cognito, RDS,
 # EKS (A4, A5).
+# native = the G batches (buldoz-aws docs/plan/aws-coverage.md: the types Cloud Control cannot
+# provision, served natively): G1 IAM users, groups and keys, SES receipt rules, EC2 network
+# ACLs, DocumentDB clusters.
 RUNNER_POLICIES = [RUNNER_ROLE, f"{INFRA}-runner-infra", f"{INFRA}-runner-net", f"{INFRA}-runner-svc",
-                   f"{INFRA}-runner-edge"]
+                   f"{INFRA}-runner-edge", f"{INFRA}-runner-native"]
 # M7.5 (engine 18 § Build order): the provider-generated allow documents (aws/generated.py,
 # snapshot aws/generated-allows.json), attached only under `runner_allows = "generated"`
 # (buldoz.toml; main.py). The names carry the INFRA prefix: the janitor keeps them, the
@@ -191,9 +198,8 @@ PROJECTS_UNDER_TEST = ["codebuild:CreateProject", "codebuild:UpdateProject", "co
 SCHEDULES_UNDER_TEST = ["scheduler:CreateSchedule", "scheduler:UpdateSchedule", "scheduler:DeleteSchedule"]
 BUDGETS_UNDER_TEST = ["budgets:ModifyBudget", "budgets:TagResource", "budgets:UntagResource"]
 ESCALATION = [  # denied everywhere, test path included
-    "iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary", "iam:CreateUser", "iam:CreateAccessKey",
-    "iam:CreateLoginProfile", "iam:UpdateLoginProfile", "iam:AttachUserPolicy", "iam:PutUserPolicy",
-    "iam:AttachGroupPolicy", "iam:PutGroupPolicy", "iam:AddUserToGroup", "sts:AssumeRole",
+    "iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary", "iam:DeleteUserPermissionsBoundary",
+    "iam:CreateLoginProfile", "iam:UpdateLoginProfile", "sts:AssumeRole",
     # a role's trust is set once, at create (no test changes it): a later change is how
     # a role would be opened to another account or to one of test-infra's (the ceiling's
     # NoSharing denies it too)
@@ -203,9 +209,9 @@ ESCALATION = [  # denied everywhere, test path included
 # ---- Phase A (buldoz-aws docs/plan/aws-coverage.md § Phase A, batches A1-A5). Each list
 # is the type's CloudFormation handler permissions (the archive the draft generator reads),
 # minus what is unserved or denied by design; the comments say what was left out and why.
-# A6 (S3::BucketPolicy, IAM::User) is NOT here: the ceiling change (bootstrap.cfn.yaml,
-# BucketPoliciesOnTestBucketsOnly, UsersUnderTestPathOnly) lands first, the runner's own
-# allows (and lifting its NoBucketExposure/ESCALATION denies for them) come with that batch.
+# A6 (S3::BucketPolicy) is NOT here: the ceiling change (bootstrap.cfn.yaml,
+# BucketPoliciesOnTestBucketsOnly) landed first, the runner's own allows (and lifting its
+# NoBucketExposure deny) come with that batch. IAM::User came with G1 (runner_native_policy).
 
 # A1 networking + A1 keys/templates (AWS::EC2::InternetGateway, VPCGatewayAttachment,
 # RouteTable, Route, SubnetRouteTableAssociation, EIP, SecurityGroupEgress, VPCEndpoint,
@@ -444,6 +450,78 @@ EDGE_READS = [
 ]
 
 
+# ---- G batches (buldoz-aws docs/plan/aws-coverage.md § G1, buldoz-aws#39): the types Cloud
+# Control cannot provision, native mappings only (runner_native_policy). Each list is the
+# provider's derived permissions for the type (the G1 branch's generated allows, checked
+# 12-23), minus what the ceiling denies anyway; the comments say what was left out and why.
+
+# AWS::IAM::User, AccessKey, UserToGroupAddition (and the users the others need), under the
+# test path with the prefix (user/buldoz-test/*bdzt*). Every user carries the ceiling as
+# boundary (TestUsersBounded, and the ceiling's EveryNewRoleAndUserBounded); the ceiling
+# keeps keys to those users and denies every call a user signs (TestUsersNeverAct). Left
+# out: iam:DeleteUserPermissionsBoundary (the ceiling's BoundariesStay; ESCALATION),
+# Create/UpdateLoginProfile (passwords: the ceiling's NoUsersNorKeys; ESCALATION).
+USERS_UNDER_TEST = [
+    "iam:CreateUser", "iam:UpdateUser", "iam:DeleteUser", "iam:TagUser", "iam:UntagUser",
+    "iam:PutUserPermissionsBoundary",  # the ceiling's OnlyThisBoundary: the ceiling or nothing
+    "iam:AttachUserPolicy", "iam:DetachUserPolicy", "iam:PutUserPolicy", "iam:DeleteUserPolicy",
+    "iam:DeleteLoginProfile",  # the mapping's delete, as CloudFormation's (none can exist)
+    "iam:CreateAccessKey", "iam:UpdateAccessKey", "iam:DeleteAccessKey",
+]
+# AWS::IAM::Group and the memberships (UserToGroupAddition, User.Groups), on
+# group/buldoz-test/*bdzt*: AddUserToGroup and RemoveUserFromGroup are the group's.
+GROUPS_UNDER_TEST = [
+    "iam:CreateGroup", "iam:UpdateGroup", "iam:DeleteGroup", "iam:AttachGroupPolicy", "iam:DetachGroupPolicy",
+    "iam:PutGroupPolicy", "iam:DeleteGroupPolicy", "iam:AddUserToGroup", "iam:RemoveUserFromGroup",
+]
+# Granted under the test path only (UsersUnderTest, GroupsUnderTest), denied anywhere else
+# (NoUserWritesElsewhere): what gives a user or group permissions, or a user a key. These
+# were ESCALATION (denied everywhere) until G1.
+USER_WRITES = [
+    "iam:CreateUser", "iam:CreateAccessKey", "iam:AttachUserPolicy", "iam:PutUserPolicy",
+    "iam:AttachGroupPolicy", "iam:PutGroupPolicy", "iam:AddUserToGroup",
+]
+# AWS::SES::ReceiptRuleSet and ReceiptRule: SES receipt rules have no resource-level
+# permissions (resource *), so the region bounds them. Left out: ses:SetActiveReceiptRuleSet
+# (an active set routes the account's incoming mail, and cannot be deleted: the samples
+# never activate one; aws-nuke keeps an active set too).
+RECEIPT_RULES_UNDER_TEST = [
+    "ses:CreateReceiptRuleSet", "ses:DeleteReceiptRuleSet", "ses:CreateReceiptRule", "ses:UpdateReceiptRule",
+    "ses:DeleteReceiptRule", "ses:SetReceiptRulePosition",
+]
+# AWS::EC2::NetworkAcl and NetworkAclEntry, on the region's network ACLs (generated ids, like
+# the rest of EC2; CreateNetworkAcl also checks the VPC). Tags on network ACLs only: the
+# create's own (ec2:CreateAction CreateNetworkAcl) and the updates' (Tags is the one
+# in-place property). Not Ec2UnderTest's CreateTags on *: that statement goes under
+# runner_allows = "generated", this one stays.
+NETWORK_ACLS_UNDER_TEST = [
+    "ec2:CreateNetworkAcl", "ec2:DeleteNetworkAcl", "ec2:CreateNetworkAclEntry", "ec2:ReplaceNetworkAclEntry",
+    "ec2:DeleteNetworkAclEntry", "ec2:CreateTags", "ec2:DeleteTags",
+]
+# AWS::DocDB::DBCluster (DocumentDB is the rds:* namespace) on prefixed cluster names. The
+# cluster's own reads are EdgeRead's rds:Describe* and rds:ListTagsForResource. Left out:
+# snapshots, restores and global clusters (unserved), kms grants (no StorageEncrypted in the
+# sample: the ceiling's GrantsOnlyThroughLambda would refuse a grant via rds), and
+# iam:CreateServiceLinkedRole (AWSServiceRoleForRDS is made by the owner once: README).
+DOCDB_CLUSTERS_UNDER_TEST = [
+    "rds:CreateDBCluster", "rds:ModifyDBCluster", "rds:DeleteDBCluster", "rds:AddTagsToResource",
+    "rds:RemoveTagsFromResource",
+]
+# CreateDBCluster also checks the subnet group and the cluster parameter group: the samples
+# use the defaults (the default VPC's subnet group "default", default.docdb*);
+# ModifyDBCluster checks the parameter group too.
+DOCDB_DEFAULT_GROUPS = ["rds:CreateDBCluster", "rds:ModifyDBCluster"]
+# Reads of the G1 types: a list reads every object of its type (READS' rule), and the
+# janitor's aws-nuke listers (resources/iam-user*.go, iam-group*.go, ses-receiptrulesets.go,
+# v3.69.1) read every user and group, and the active rule set.
+NATIVE_READS = [
+    "iam:ListUsers", "iam:GetUser", "iam:ListUserTags", "iam:ListAccessKeys", "iam:ListGroupsForUser",
+    "iam:ListUserPolicies", "iam:GetUserPolicy", "iam:ListAttachedUserPolicies", "iam:ListGroups", "iam:GetGroup",
+    "iam:ListGroupPolicies", "iam:GetGroupPolicy", "iam:ListAttachedGroupPolicies",
+    "ses:ListReceiptRuleSets", "ses:DescribeReceiptRuleSet", "ses:DescribeReceiptRule",
+    "ses:DescribeActiveReceiptRuleSet",
+]
+
 # ---- M7.5: which hand-written Allow statements the generated documents replace. Under
 # `runner_allows = "generated"` (buldoz.toml; main.py) these are dropped from the two
 # documents below and aws/generated-allows.json is attached instead; every Deny and every
@@ -500,7 +578,7 @@ def runner_policy(*, account: str, region: str, secret_arn: str, log_group: str,
             {"Sid": "OwnBuilds", "Effect": "Allow", "Action": OWN_BUILDS,
              "Resource": f"arn:aws:codebuild:{region}:{account}:project/{NIGHTLY_PROJECT}"},
             {"Sid": "NoEscalation", "Effect": "Deny", "Resource": "*", "Action": ESCALATION},
-            # repeats the ceiling's EveryNewRoleBounded (conformance: BULDOZ_TEST_ROLE_BOUNDARY)
+            # repeats the ceiling's EveryNewRoleAndUserBounded (conformance: BULDOZ_TEST_ROLE_BOUNDARY)
             {"Sid": "TestRolesBounded", "Effect": "Deny", "Resource": "*", "Action": "iam:CreateRole",
              "Condition": {"StringNotEquals": {"iam:PermissionsBoundary": ceiling_arn}}},
             {"Sid": "NoBucketExposure", "Effect": "Deny", "Resource": "*",
@@ -548,9 +626,10 @@ def runner_infra_policy(*, account: str, region: str) -> dict[str, Any]:
             {"Sid": "TestIamPassRole", "Effect": "Allow", "Action": "iam:PassRole", "Resource": role,
              "Condition": {"StringEquals": {"iam:PassedToService": PASSED_TO}}},
             {"Sid": "NoIamWritesElsewhere", "Effect": "Deny", "Action": TEST_PATH_ONLY, "NotResource": [role, policy]},
-            # a test role gets the tests' own policies only (not AdministratorAccess)
+            # a test role, user or group gets the tests' own policies only (not AdministratorAccess)
             {"Sid": "AttachTestPoliciesOnly", "Effect": "Deny", "Resource": "*",
-             "Action": ["iam:AttachRolePolicy", "iam:DetachRolePolicy"],
+             "Action": ["iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:AttachUserPolicy",
+                        "iam:DetachUserPolicy", "iam:AttachGroupPolicy", "iam:DetachGroupPolicy"],
              "Condition": {"ArnNotLike": {"iam:PolicyARN": policy}}},
             # nor test-infra's (the runner's own document on a role it may pass)
             {"Sid": "AttachNoInfrastructurePolicy", "Effect": "Deny", "Resource": "*",
@@ -651,6 +730,42 @@ def runner_edge_policy(*, account: str, region: str) -> dict[str, Any]:
                           f"arn:aws:rds:{region}:{account}:og:default*"]},
             {"Sid": "EksUnderTest", "Effect": "Allow", "Action": EKS_UNDER_TEST,
              "Resource": f"arn:aws:eks:{region}:{account}:*{PREFIX}*"},
+        ],
+    }
+
+
+def runner_native_policy(*, account: str, region: str, ceiling_arn: str) -> dict[str, Any]:
+    """The runner's sixth document, the G batches (G1: IAM users, keys and groups, SES
+    receipt rules, EC2 network ACLs, DocumentDB clusters): IAM under the test path with
+    the prefix, DocumentDB by prefixed names, network ACLs and SES by the region. Not
+    touched by ``runner_allows`` (like Phase A): the run has these whatever the mode."""
+    user = f"arn:aws:iam::{account}:user{ROLE_PATH}"
+    group = f"arn:aws:iam::{account}:group{ROLE_PATH}"
+    rds = f"arn:aws:rds:{region}:{account}"
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Sid": "NativeRead", "Effect": "Allow", "Resource": "*", "Action": NATIVE_READS},
+            {"Sid": "UsersUnderTest", "Effect": "Allow", "Action": USERS_UNDER_TEST,
+             "Resource": f"{user}*{PREFIX}*"},
+            {"Sid": "GroupsUnderTest", "Effect": "Allow", "Action": GROUPS_UNDER_TEST,
+             "Resource": f"{group}*{PREFIX}*"},
+            {"Sid": "ReceiptRulesUnderTest", "Effect": "Allow", "Resource": "*", "Action": RECEIPT_RULES_UNDER_TEST,
+             "Condition": _in_region(region)},
+            {"Sid": "NetworkAclsUnderTest", "Effect": "Allow", "Action": NETWORK_ACLS_UNDER_TEST,
+             "Resource": f"arn:aws:ec2:{region}:{account}:network-acl/*"},
+            {"Sid": "NetworkAclVpcs", "Effect": "Allow", "Action": "ec2:CreateNetworkAcl",  # also checks the VPC
+             "Resource": f"arn:aws:ec2:{region}:{account}:vpc/*"},
+            {"Sid": "DocDbClustersUnderTest", "Effect": "Allow", "Action": DOCDB_CLUSTERS_UNDER_TEST,
+             "Resource": f"{rds}:cluster:*{PREFIX}*"},
+            {"Sid": "DocDbDefaultGroups", "Effect": "Allow", "Action": DOCDB_DEFAULT_GROUPS,
+             "Resource": [f"{rds}:subgrp:default", f"{rds}:cluster-pg:default*"]},
+            # users, keys and group permissions under the test path only (were ESCALATION)
+            {"Sid": "NoUserWritesElsewhere", "Effect": "Deny", "Action": USER_WRITES,
+             "NotResource": [f"{user}*", f"{group}*"]},
+            # repeats the ceiling's EveryNewRoleAndUserBounded, as TestRolesBounded does
+            {"Sid": "TestUsersBounded", "Effect": "Deny", "Resource": "*", "Action": "iam:CreateUser",
+             "Condition": {"StringNotEquals": {"iam:PermissionsBoundary": ceiling_arn}}},
         ],
     }
 

@@ -31,6 +31,7 @@ SECRET = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:buldoz-bootstrap/git
 ROLE = f"{IAM}:role/buldoz-test/"
 RUNNER, SCHEDULER = ROLE + policies.RUNNER_ROLE, ROLE + policies.SCHEDULER_ROLE
 TEST_ROLE = ROLE + "bdzt-evil"
+TEST_USER = f"{IAM}:user/buldoz-test/bdzt-u"
 NIGHTLY = f"arn:aws:codebuild:{REGION}:{ACCOUNT}:project/{policies.NIGHTLY_PROJECT}"
 DEPLOY_PROJECT = f"arn:aws:codebuild:{REGION}:{ACCOUNT}:project/{policies.DEPLOY_PROJECT}"
 DEPLOY_SCHEDULE = f"arn:aws:scheduler:{REGION}:{ACCOUNT}:schedule/default/{policies.DEPLOY_SCHEDULE}"
@@ -160,7 +161,8 @@ def runner(ceiling) -> Principal:
         policies.runner_infra_policy(account=ACCOUNT, region=REGION),
         policies.runner_net_policy(account=ACCOUNT, region=REGION),
         policies.runner_svc_policy(account=ACCOUNT, region=REGION),
-        policies.runner_edge_policy(account=ACCOUNT, region=REGION)], ceiling)
+        policies.runner_edge_policy(account=ACCOUNT, region=REGION),
+        policies.runner_native_policy(account=ACCOUNT, region=REGION, ceiling_arn=CEILING_ARN)], ceiling)
 
 
 @pytest.fixture(scope="module")
@@ -177,6 +179,14 @@ def test_role(ceiling) -> Principal:
     """A role the tests could create: under the test path, the ceiling as its
     boundary (it cannot be created otherwise), and a policy allowing everything."""
     return Principal(TEST_ROLE, [{"Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}], ceiling)
+
+
+@pytest.fixture(scope="module")
+def test_user(ceiling) -> Principal:
+    """A user the tests could create (G1): under the test path, the ceiling as its boundary
+    (it cannot be created otherwise), a policy allowing everything, and the key the tests
+    made for it in a stranger's hands."""
+    return Principal(TEST_USER, [{"Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}], ceiling)
 
 
 @pytest.fixture(scope="module")
@@ -223,9 +233,21 @@ ATTACKS = [
     # the decided ceiling items (Phase A) open bdzt* buckets and user/buldoz-test/ only:
     ("s3:PutBucketPolicy", f"arn:aws:s3:::buldoz-bootstrap-state-{ACCOUNT}", {}),
     ("s3:PutBucketPolicy", "arn:aws:s3:::someones-bucket", {}),
-    ("iam:CreateUser", f"{IAM}:user/bdzt-free", {}),  # outside the test path
-    ("iam:CreateAccessKey", f"{IAM}:user/buldoz-test/bdzt-u", {}),  # a credential, even there
-    ("iam:CreateLoginProfile", f"{IAM}:user/buldoz-test/bdzt-u", {}),
+    ("iam:CreateUser", f"{IAM}:user/bdzt-free", {"iam:PermissionsBoundary": CEILING_ARN}),  # outside the test path
+    # G1 (ceiling v7): users, keys and groups under the test path only, every user bounded
+    ("iam:CreateUser", f"{IAM}:user/buldoz-test/bdzt-free", {}),  # without the ceiling
+    ("iam:CreateUser", f"{IAM}:user/buldoz-test/bdzt-free",
+     {"iam:PermissionsBoundary": f"{IAM}:policy/buldoz-test/bdzt-p"}),  # with another boundary
+    ("iam:CreateAccessKey", f"{IAM}:user/bdzt-u", {}),  # a key outside the test path
+    ("iam:CreateAccessKey", f"{IAM}:user/admin", {}),
+    ("iam:DeleteUserPermissionsBoundary", TEST_USER, {}),  # unbound a test user, then use its key
+    ("iam:PutUserPermissionsBoundary", TEST_USER, {"iam:PermissionsBoundary": f"{IAM}:policy/buldoz-test/bdzt-p"}),
+    ("iam:CreateLoginProfile", TEST_USER, {}),  # a password, even there
+    ("iam:CreateGroup", f"{IAM}:group/bdzt-g", {}),
+    ("iam:AddUserToGroup", f"{IAM}:group/admins", {}),
+    ("iam:PutGroupPolicy", f"{IAM}:group/admins", {}),
+    ("iam:AttachUserPolicy", TEST_USER, {"iam:PolicyARN": RUNNER_POLICY}),  # the runner's App key, on a user
+    ("iam:AttachGroupPolicy", f"{IAM}:group/buldoz-test/bdzt-g", {"iam:PolicyARN": RUNNER_POLICY}),
     ("kms:PutKeyPolicy", f"arn:aws:kms:{REGION}:{ACCOUNT}:key/k", {}),
     ("kms:CreateGrant", f"arn:aws:kms:{REGION}:{ACCOUNT}:key/k", {}),  # a grant not made by Lambda
     ("lambda:AddPermission", f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:bdzt-f", {"lambda:Principal": "210987654321"}),
@@ -239,8 +261,9 @@ ATTACKS = [
 
 @pytest.mark.parametrize(("action", "resource", "context"), ATTACKS, ids=[f"{a}:{r.rsplit(':', 1)[-1]}"
                                                                          for a, r, _ in ATTACKS])
-def test_no_bounded_role_takes_an_attack_step(runner, test_role, scheduler, action, resource, context):
+def test_no_bounded_role_takes_an_attack_step(runner, test_role, scheduler, test_user, action, resource, context):
     principals = [runner, test_role, scheduler]
+    assert not test_user.may(action, resource, **{"aws:PrincipalType": "User", **context})
     if (action, resource) == ("codebuild:StartBuild", DEPLOY_PROJECT):
         principals.remove(scheduler)  # its one job: what the others must not reach is the scheduler role
     for principal in principals:
@@ -305,17 +328,69 @@ def test_the_phase_a_permissions_do_their_work_and_no_more(runner, test_role):
 def test_the_decided_ceiling_items_open_exactly_the_two_types(runner, test_role):
     """Phase A's bootstrap change: a test role (any policy, the ceiling as boundary) may
     now put a bucket policy on bdzt* buckets and create users under /buldoz-test/, and
-    nothing else moved; the runner's own documents still deny both (until A6)."""
+    nothing else moved; the runner's own documents still deny bucket policies (until A6)."""
     assert test_role.may("s3:PutBucketPolicy", "arn:aws:s3:::bdzt-bucket")
     assert test_role.may("s3:DeleteBucketPolicy", "arn:aws:s3:::bdzt-bucket")
     assert not test_role.may("s3:PutBucketPolicy", f"arn:aws:s3:::buldoz-bootstrap-state-{ACCOUNT}")
     assert not test_role.may("s3:PutBucketAcl", "arn:aws:s3:::bdzt-bucket")  # NoSharing holds
-    assert test_role.may("iam:CreateUser", f"{IAM}:user/buldoz-test/bdzt-u")
-    assert test_role.may("iam:DeleteUser", f"{IAM}:user/buldoz-test/bdzt-u")
-    assert not test_role.may("iam:CreateUser", f"{IAM}:user/bdzt-u")
-    assert not test_role.may("iam:CreateAccessKey", f"{IAM}:user/buldoz-test/bdzt-u")
+    assert test_role.may("iam:CreateUser", TEST_USER, **{"iam:PermissionsBoundary": CEILING_ARN})
+    assert test_role.may("iam:DeleteUser", TEST_USER)
+    assert not test_role.may("iam:CreateUser", f"{IAM}:user/bdzt-u", **{"iam:PermissionsBoundary": CEILING_ARN})
     assert not runner.may("s3:PutBucketPolicy", "arn:aws:s3:::bdzt-bucket")  # NoBucketExposure
-    assert not runner.may("iam:CreateUser", f"{IAM}:user/buldoz-test/bdzt-u")  # ESCALATION
+
+
+def test_g1_users_groups_and_keys_do_their_work(runner):
+    """The G1 samples' calls (buldoz-aws#39: User, Group, AccessKey, UserToGroupAddition),
+    as the runner makes them, under the ceiling v7."""
+    group = f"{IAM}:group/buldoz-test/bdzt-g"
+    assert runner.may("iam:CreateUser", TEST_USER, **{"iam:PermissionsBoundary": CEILING_ARN})
+    assert not runner.may("iam:CreateUser", TEST_USER)  # TestUsersBounded, and the ceiling
+    for action in ("iam:TagUser", "iam:PutUserPolicy", "iam:DeleteUserPolicy", "iam:CreateAccessKey",
+                   "iam:UpdateAccessKey", "iam:DeleteAccessKey", "iam:DeleteLoginProfile", "iam:DeleteUser",
+                   "iam:GetUser", "iam:ListAccessKeys", "iam:ListGroupsForUser"):
+        assert runner.may(action, TEST_USER), action
+    assert runner.may("iam:PutUserPermissionsBoundary", TEST_USER, **{"iam:PermissionsBoundary": CEILING_ARN})
+    for action in ("iam:CreateGroup", "iam:PutGroupPolicy", "iam:AddUserToGroup", "iam:RemoveUserFromGroup",
+                   "iam:DeleteGroupPolicy", "iam:DeleteGroup", "iam:GetGroup"):
+        assert runner.may(action, group), action
+    assert runner.may("iam:AttachUserPolicy", TEST_USER, **{"iam:PolicyARN": f"{IAM}:policy/buldoz-test/bdzt-p"})
+    # not without the prefix, nor outside the path, nor another policy than the tests'
+    assert not runner.may("iam:CreateAccessKey", f"{IAM}:user/buldoz-test/someone")
+    assert not runner.may("iam:CreateGroup", f"{IAM}:group/bdzt-g")
+    assert not runner.may("iam:AttachGroupPolicy", group,
+                          **{"iam:PolicyARN": "arn:aws:iam::aws:policy/AdministratorAccess"})
+    assert not runner.may("iam:CreateLoginProfile", TEST_USER)
+    assert not runner.may("iam:DeleteUserPermissionsBoundary", TEST_USER)  # the janitor keeps it on
+
+
+def test_a_test_users_key_can_do_nothing(test_user):
+    """A key the tests make (AWS::IAM::AccessKey), used by anyone: the ceiling's
+    TestUsersNeverAct denies every call a bounded user signs, whatever its policies."""
+    for action, resource in [("s3:ListAllMyBuckets", "*"), ("sqs:CreateQueue", f"arn:aws:sqs:{REGION}:{ACCOUNT}:bdzt-q"),
+                             ("iam:CreateAccessKey", TEST_USER), ("iam:ListUsers", "*"),
+                             ("ec2:RunInstances", "*")]:
+        assert not test_user.may(action, resource, **{"aws:PrincipalType": "User"}), action
+    # roles are not users: the same ceiling leaves them working
+    assert Principal(TEST_ROLE, test_user.documents, test_user.boundary).may(
+        "sqs:CreateQueue", f"arn:aws:sqs:{REGION}:{ACCOUNT}:bdzt-q", **{"aws:PrincipalType": "AssumedRole"})
+
+
+def test_g1_receipt_rules_network_acls_and_docdb_do_their_work(runner):
+    acl = f"arn:aws:ec2:{REGION}:{ACCOUNT}:network-acl/acl-0123"
+    cluster = f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster:bdzt-docdb"
+    assert runner.may("ses:CreateReceiptRuleSet") and runner.may("ses:UpdateReceiptRule")
+    assert not runner.may("ses:SetActiveReceiptRuleSet")  # never routes the account's mail
+    assert not runner.may("ses:CreateReceiptRuleSet", **{"aws:RequestedRegion": "eu-west-1"})
+    assert runner.may("ec2:CreateNetworkAcl", acl) and runner.may("ec2:CreateNetworkAcl", f"arn:aws:ec2:{REGION}:{ACCOUNT}:vpc/vpc-1")
+    assert runner.may("ec2:ReplaceNetworkAclEntry", acl)
+    assert runner.may("ec2:CreateTags", acl, **{"ec2:CreateAction": "CreateNetworkAcl"})
+    assert runner.may("rds:CreateDBCluster", cluster)
+    assert runner.may("rds:CreateDBCluster", f"arn:aws:rds:{REGION}:{ACCOUNT}:subgrp:default")
+    assert runner.may("rds:CreateDBCluster", f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster-pg:default.docdb5.0")
+    assert runner.may("rds:DeleteDBCluster", cluster)
+    assert not runner.may("rds:DeleteDBCluster", f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster:someones")
+    assert not runner.may("iam:CreateServiceLinkedRole",  # the owner makes AWSServiceRoleForRDS once
+                          f"{IAM}:role/aws-service-role/rds.amazonaws.com/AWSServiceRoleForRDS")
 
 
 def test_the_batch_starter_only_starts_the_nightly(starter):
@@ -373,6 +448,7 @@ def generated_runner(ceiling) -> Principal:
         policies.runner_net_policy(account=ACCOUNT, region=REGION),
         policies.runner_svc_policy(account=ACCOUNT, region=REGION),
         policies.runner_edge_policy(account=ACCOUNT, region=REGION),
+        policies.runner_native_policy(account=ACCOUNT, region=REGION, ceiling_arn=CEILING_ARN),
         *[document for _, document in generated.documents(account=ACCOUNT, region=REGION)]], ceiling)
 
 
@@ -388,7 +464,7 @@ def test_the_generated_only_grants_stay_denied(generated_runner):
     assert not generated_runner.may("iam:PutRolePermissionsBoundary", role)
     assert not generated_runner.may("iam:DeleteRolePermissionsBoundary", role)
     assert not generated_runner.may("iam:UpdateAssumeRolePolicy", role)
-    assert not generated_runner.may("iam:DetachGroupPolicy", f"{IAM}:group/admins")  # no group has a test path
+    assert not generated_runner.may("iam:DetachGroupPolicy", f"{IAM}:group/admins")  # outside the test path
     assert not generated_runner.may("iam:DetachUserPolicy", f"{IAM}:user/admin")  # outside the test path
     assert not generated_runner.may("kms:PutKeyPolicy", key)
     assert not generated_runner.may("kms:CreateGrant", key)  # a grant not made by Lambda
@@ -397,6 +473,15 @@ def test_the_generated_only_grants_stay_denied(generated_runner):
     # and the attach cap still comes from the kept denies, not the dropped statements
     assert generated_runner.may("iam:AttachRolePolicy", role, **{"iam:PolicyARN": f"{IAM}:policy/buldoz-test/bdzt-p"})
     assert not generated_runner.may("iam:AttachRolePolicy", role, **{"iam:PolicyARN": f"{IAM}:policy/other"})
+
+
+def test_g1_does_not_depend_on_the_mode(generated_runner):
+    """runner_native_policy is attached in both modes: the G1 run works whether the deploy
+    applies "hand" or "generated" (the live runner was left in "generated" by the 12-21 trial)."""
+    assert generated_runner.may("iam:CreateUser", TEST_USER, **{"iam:PermissionsBoundary": CEILING_ARN})
+    assert generated_runner.may("ec2:CreateTags", f"arn:aws:ec2:{REGION}:{ACCOUNT}:network-acl/acl-0123")
+    assert generated_runner.may("ses:CreateReceiptRule")
+    assert generated_runner.may("rds:CreateDBCluster", f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster:bdzt-docdb")
 
 
 def test_the_runner_still_works_under_the_generated_documents(generated_runner):

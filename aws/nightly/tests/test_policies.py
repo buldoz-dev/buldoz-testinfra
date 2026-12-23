@@ -17,7 +17,8 @@ def docs():
             policies.runner_infra_policy(account=ACCOUNT, region=REGION),
             policies.runner_net_policy(account=ACCOUNT, region=REGION),
             policies.runner_svc_policy(account=ACCOUNT, region=REGION),
-            policies.runner_edge_policy(account=ACCOUNT, region=REGION)]
+            policies.runner_edge_policy(account=ACCOUNT, region=REGION),
+            policies.runner_native_policy(account=ACCOUNT, region=REGION, ceiling_arn=CEILING)]
 
 
 def doc():
@@ -56,17 +57,27 @@ def test_no_allow_grants_escalation_and_iam_writes_stay_under_the_test_path():
     assert not any(a in ("*", "iam:*") or a.endswith(":*") and a.startswith(("iam:", "sts:")) for a in allowed)
     for s in statements("Allow"):
         if any(a.startswith(IAM_WRITE) for a in actions(s)):
-            # roles, policies and instance profiles under the test path; OIDC providers
-            # have no path, so theirs is the name prefix (policies.py OidcProvidersUnderTest)
+            # roles, policies and instance profiles under the test path; users and groups
+            # there with the prefix (G1); OIDC providers have no path, so theirs is the name
+            # prefix (policies.py OidcProvidersUnderTest)
             assert all(r.startswith((f"arn:aws:iam::{ACCOUNT}:role/buldoz-test/",
                                      f"arn:aws:iam::{ACCOUNT}:policy/buldoz-test/",
                                      f"arn:aws:iam::{ACCOUNT}:instance-profile/buldoz-test/"))
-                       or r.startswith(f"arn:aws:iam::{ACCOUNT}:oidc-provider/") and policies.PREFIX in r
+                       or r.startswith((f"arn:aws:iam::{ACCOUNT}:user/buldoz-test/",
+                                        f"arn:aws:iam::{ACCOUNT}:group/buldoz-test/",
+                                        f"arn:aws:iam::{ACCOUNT}:oidc-provider/")) and policies.PREFIX in r
                        for r in resources(s)), s["Sid"]
     denied = {a for s in statements("Deny") for a in actions(s)}
     assert set(policies.ESCALATION) <= denied
-    assert {"iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary", "iam:CreateUser",
-            "iam:CreateAccessKey", "sts:AssumeRole"} <= set(policies.ESCALATION)
+    assert {"iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary",
+            "iam:DeleteUserPermissionsBoundary", "iam:CreateLoginProfile", "sts:AssumeRole"} <= set(policies.ESCALATION)
+    # users, keys and group permissions: allowed under the test path only (G1)
+    by_sid = {s["Sid"]: s for s in doc()["Statement"]}
+    elsewhere = by_sid["NoUserWritesElsewhere"]
+    assert {"iam:CreateUser", "iam:CreateAccessKey", "iam:AddUserToGroup"} <= set(elsewhere["Action"]) \
+        == set(policies.USER_WRITES)
+    assert elsewhere["NotResource"] == [f"arn:aws:iam::{ACCOUNT}:user/buldoz-test/*",
+                                        f"arn:aws:iam::{ACCOUNT}:group/buldoz-test/*"]
 
 
 def test_test_roles_get_permissions_from_test_policies_only():
@@ -229,7 +240,7 @@ def test_phase_a_writes_are_scoped():
     reads = ("Get", "List", "Describe", "View", "BatchGet")
     account_scoped = {  # generated ids: the account (and region, when the ARN has one)
         "ZonesUnderTest", "CertificatesUnderTest", "CloudFrontUnderTest", "CognitoUnderTest", "ApisUnderTest"}
-    phase_a = [s for d in docs()[2:] for s in d["Statement"] if s["Effect"] == "Allow"]
+    phase_a = [s for d in docs()[2:5] for s in d["Statement"] if s["Effect"] == "Allow"]  # G1: its own test
     for s in phase_a:
         if all(a.split(":")[1].startswith(reads) for a in actions(s)) or s["Sid"] == "GlobalCreates":
             continue
@@ -280,6 +291,30 @@ def test_phase_a_name_scoping_follows_the_arns():
                                                       f"arn:aws:rds:{REGION}:{ACCOUNT}:subgrp:*bdzt*"]
     assert by_sid["RegionalCreates"]["Condition"] == {"StringEquals": {"aws:RequestedRegion": REGION}}
     assert set(by_sid["RegionalCreates"]["Action"]) == set(policies.REGIONAL_CREATES)
+
+
+def test_g1_statements_are_scoped():
+    """runner_native_policy (G1, buldoz-aws#39): IAM users and groups under the test path
+    with the prefix, every user bounded; DocumentDB by prefixed names (the default groups
+    aside); network ACLs on the region's ACLs; SES receipt rules (no resource-level
+    permissions) by the region, never activating a rule set."""
+    by_sid = {s["Sid"]: s for s in docs()[5]["Statement"]}
+    assert by_sid["UsersUnderTest"]["Resource"] == f"arn:aws:iam::{ACCOUNT}:user/buldoz-test/*bdzt*"
+    assert by_sid["GroupsUnderTest"]["Resource"] == f"arn:aws:iam::{ACCOUNT}:group/buldoz-test/*bdzt*"
+    assert by_sid["TestUsersBounded"]["Condition"] == {"StringNotEquals": {"iam:PermissionsBoundary": CEILING}}
+    assert by_sid["ReceiptRulesUnderTest"]["Condition"] == {"StringEquals": {"aws:RequestedRegion": REGION}}
+    assert by_sid["NetworkAclsUnderTest"]["Resource"] == f"arn:aws:ec2:{REGION}:{ACCOUNT}:network-acl/*"
+    assert by_sid["NetworkAclVpcs"]["Action"] == "ec2:CreateNetworkAcl"
+    assert by_sid["DocDbClustersUnderTest"]["Resource"] == f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster:*bdzt*"
+    assert by_sid["DocDbDefaultGroups"]["Resource"] == [f"arn:aws:rds:{REGION}:{ACCOUNT}:subgrp:default",
+                                                        f"arn:aws:rds:{REGION}:{ACCOUNT}:cluster-pg:default*"]
+    allowed = {a for s in statements("Allow") for a in actions(s)}
+    assert not allowed & {"ses:SetActiveReceiptRuleSet", "iam:DeleteUserPermissionsBoundary",
+                          "iam:CreateLoginProfile", "iam:UpdateLoginProfile", "iam:CreateServiceLinkedRole"}
+    assert all(a.split(":")[1].startswith(("Get", "List", "Describe")) for a in by_sid["NativeRead"]["Action"])
+    # a test user, group or role gets the tests' own managed policies only
+    attach = {s["Sid"]: s for s in doc()["Statement"]}["AttachTestPoliciesOnly"]
+    assert {"iam:AttachUserPolicy", "iam:AttachGroupPolicy"} <= set(attach["Action"])
 
 
 def test_the_scheduler_only_starts_the_deploy():

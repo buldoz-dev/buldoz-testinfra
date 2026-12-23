@@ -123,7 +123,9 @@ Resources:
             Resource: "*"
           # IAM writes only under /buldoz-test/ (reads stay open: the sweep lists roles).
           # user/buldoz-test/* since Phase A (aws-coverage.md section Decided, ceiling item 2:
-          # AWS::IAM::User under the test path; see UsersUnderTestPathOnly below).
+          # AWS::IAM::User under the test path; see UsersUnderTestPathOnly below);
+          # group/buldoz-test/* since G1 (AWS::IAM::Group, UserToGroupAddition: buldoz-aws#39).
+          # A rename or move (UpdateUser, UpdateGroup NewPath) is checked on both names.
           - Sid: IamWritesUnderTestPathOnly
             Effect: Deny
             Action: [iam:Create*, iam:Delete*, iam:Put*, iam:Attach*, iam:Detach*, iam:Update*, iam:Tag*,
@@ -134,22 +136,32 @@ Resources:
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/buldoz-test/*
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/buldoz-test/*
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:user/buldoz-test/*
-          # No long-lived credentials, anywhere (iam:CreateUser itself: the next statement).
+              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:group/buldoz-test/*
+          # No password nor other user credential, anywhere (access keys: the next statement).
           - Sid: NoUsersNorKeys
             Effect: Deny
-            Action: [iam:CreateAccessKey, iam:CreateLoginProfile, iam:UpdateLoginProfile,
+            Action: [iam:CreateLoginProfile, iam:UpdateLoginProfile,
                      iam:CreateServiceSpecificCredential, iam:UploadSSHPublicKey,
                      iam:UploadSigningCertificate]
             Resource: "*"
           # AWS::IAM::User under /buldoz-test/ only (Phase A, aws-coverage.md section Decided,
-          # ceiling item 2). A test user can never act: every credential a user could sign in
-          # or call with stays denied above, so the user is an inert IAM object the janitor
-          # removes. The runner's own documents still deny iam:CreateUser (policies.py
-          # ESCALATION) until the A6 batch serves the type.
+          # ceiling item 2), and since G1 (AWS::IAM::AccessKey, buldoz-aws#39) access keys of
+          # those users only. Such a key is still inert: every test user carries this ceiling
+          # (EveryNewRoleAndUserBounded) and the ceiling denies any call a user signs
+          # (TestUsersNeverAct), so a leaked key can do nothing; the janitor removes keys and
+          # users every night.
           - Sid: UsersUnderTestPathOnly
             Effect: Deny
-            Action: iam:CreateUser
+            Action: [iam:CreateUser, iam:CreateAccessKey]
             NotResource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:user/buldoz-test/*
+          # A bounded principal that is an IAM user (only test users carry this ceiling:
+          # EveryNewRoleAndUserBounded below) may call nothing at all. The tests never sign with a test
+          # user's key; they only make, read and delete it (G1).
+          - Sid: TestUsersNeverAct
+            Effect: Deny
+            Action: "*"
+            Resource: "*"
+            Condition: {StringEquals: {aws:PrincipalType: User}}
           # A boundary, once set, stays: not removed, and only ever replaced by this ceiling.
           - Sid: BoundariesStay
             Effect: Deny
@@ -164,9 +176,11 @@ Resources:
                 iam:PermissionsBoundary: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/buldoz-bootstrap-ceiling
           # Self-propagating: a bounded role creates bounded roles only, so no role
           # it creates (and gives policies, trusts, assumes...) can escape this ceiling.
-          - Sid: EveryNewRoleBounded
+          # Users too since G1 (buldoz-aws#39): a key on an unbounded user would be an
+          # admin credential; one statement for both (the ceiling holds 6144 characters).
+          - Sid: EveryNewRoleAndUserBounded
             Effect: Deny
-            Action: iam:CreateRole
+            Action: [iam:CreateRole, iam:CreateUser]
             Resource: "*"
             Condition:
               StringNotEquals:
