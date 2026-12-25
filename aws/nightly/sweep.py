@@ -244,7 +244,22 @@ KMS_DELETING = frozenset({"PendingDeletion", "PendingReplicaDeletion"})
 
 # error codes that say the object is not there (any "…NotFound" too)
 GONE_CODES = frozenset({"NotFoundException", "ResourceNotFoundException", "NoSuchEntity", "NoSuchBucket", "404",
-                        "NotFound", "AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist"})
+                        "NotFound", "AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist",
+                        "DBClusterNotFoundFault"})
+
+# EC2 ARN resource kind → the describe call and its id list parameter (an id it no
+# longer knows answers ``Invalid…ID.NotFound``). Interim, until the provider
+# publishes its types' direct reads (docs/plan/aws-runner-permissions-from-buldoz-aws.md).
+EC2_READS = {
+    "vpc": ("describe_vpcs", "VpcIds"), "subnet": ("describe_subnets", "SubnetIds"),
+    "security-group": ("describe_security_groups", "GroupIds"),
+    "internet-gateway": ("describe_internet_gateways", "InternetGatewayIds"),  # batch A1
+    "route-table": ("describe_route_tables", "RouteTableIds"),
+    "elastic-ip": ("describe_addresses", "AllocationIds"),
+    "key-pair": ("describe_key_pairs", "KeyPairIds"),
+    "launch-template": ("describe_launch_templates", "LaunchTemplateIds"),
+    "network-acl": ("describe_network_acls", "NetworkAclIds"),  # batch G1
+}
 
 
 def _gone(code: str | None) -> bool:
@@ -265,10 +280,19 @@ def _missing(clients: Callable[[str], Any], arn: str) -> bool:
         clients("sns").get_topic_attributes(TopicArn=arn)
     elif service == "s3":
         clients("s3").head_bucket(Bucket=resource)
-    elif service == "ec2" and kind in ("vpc", "subnet", "security-group"):
-        call, key = {"vpc": ("describe_vpcs", "VpcIds"), "subnet": ("describe_subnets", "SubnetIds"),
-                     "security-group": ("describe_security_groups", "GroupIds")}[kind]
+    elif service == "ec2" and kind == "vpc-endpoint":
+        # a deleted endpoint stays listed for a while, State 'deleted' (batch A1, 12-25)
+        listed = clients("ec2").describe_vpc_endpoints(VpcEndpointIds=[name]).get("VpcEndpoints", [])
+        return all(e.get("State", "").lower() in ("deleting", "deleted") for e in listed)
+    elif service == "ec2" and kind in EC2_READS:
+        call, key = EC2_READS[kind]
         getattr(clients("ec2"), call)(**{key: [name]})
+    elif service == "rds" and kind == "cluster":  # DocumentDB clusters (batch G1)
+        listed = clients("rds").describe_db_clusters(DBClusterIdentifier=name).get("DBClusters", [])
+        return all(c.get("Status") == "deleting" for c in listed)
+    elif service == "iam" and kind in ("user", "group"):  # batch G1
+        call = {"user": ("get_user", "UserName"), "group": ("get_group", "GroupName")}[kind]
+        getattr(clients("iam"), call[0])(**{call[1]: resource.rsplit("/", 1)[1]})
     elif service == "logs" and kind == "log-group":
         group = name.removesuffix(":*")
         listed = clients("logs").describe_log_groups(logGroupNamePrefix=group).get("logGroups", [])

@@ -472,6 +472,41 @@ def test_what_the_tagging_index_still_lists_is_read_directly():
     assert [(e["call"], e["code"]) for e in errors] == [("ec2:Describe", "UnauthorizedOperation")]
 
 
+def test_batch_a1_and_g1_types_are_read_directly():
+    """Batch A1's run of 12-25: two VPC endpoints deleted two seconds after their
+    create were reported left over (the Tagging API still listed them, and a
+    deleted endpoint stays described with State 'deleted')."""
+    acct = "000000000000"
+    region = f"eu-north-1:{acct}"
+    gone = {"ec2": Reads(describe_vpc_endpoints={"VpcEndpoints": [{"VpcEndpointId": "vpce-1", "State": "deleted"}]},
+                         describe_internet_gateways="InvalidInternetGatewayID.NotFound",
+                         describe_route_tables="InvalidRouteTableID.NotFound",
+                         describe_addresses="InvalidAllocationID.NotFound",
+                         describe_key_pairs="InvalidKeyPair.NotFound",
+                         describe_launch_templates="InvalidLaunchTemplateId.NotFound",
+                         describe_network_acls="InvalidNetworkAclID.NotFound"),
+            "rds": Reads(describe_db_clusters="DBClusterNotFoundFault"),
+            "iam": Reads(get_user="NoSuchEntity", get_group="NoSuchEntity")}
+    arns = [f"arn:aws:ec2:{region}:vpc-endpoint/vpce-1", f"arn:aws:ec2:{region}:internet-gateway/igw-1",
+            f"arn:aws:ec2:{region}:route-table/rtb-1", f"arn:aws:ec2:{region}:elastic-ip/eipalloc-1",
+            f"arn:aws:ec2:{region}:key-pair/key-1", f"arn:aws:ec2:{region}:launch-template/lt-1",
+            f"arn:aws:ec2:{region}:network-acl/acl-1", f"arn:aws:rds:{region}:cluster:bdzt-docdb",
+            f"arn:aws:iam::{acct}:user/buldoz-test/bdzt-u", f"arn:aws:iam::{acct}:group/buldoz-test/bdzt-g"]
+    errors = []
+    check = sweep.being_deleted(gone.__getitem__, errors)
+    assert [check(arn) for arn in arns] == [True] * len(arns) and errors == []
+    assert gone["ec2"].calls[0] == ("describe_vpc_endpoints", {"VpcEndpointIds": ["vpce-1"]})
+    assert gone["rds"].calls == [("describe_db_clusters", {"DBClusterIdentifier": "bdzt-docdb"})]
+    assert gone["iam"].calls == [("get_user", {"UserName": "bdzt-u"}), ("get_group", {"GroupName": "bdzt-g"})]
+
+    there = {"ec2": Reads(describe_vpc_endpoints={"VpcEndpoints": [{"VpcEndpointId": "vpce-1", "State": "available"}]}),
+             "rds": Reads(describe_db_clusters={"DBClusters": [{"Status": "available"}]})}
+    check = sweep.being_deleted(there.__getitem__, [])
+    assert not any(check(arn) for arn in [f"arn:aws:ec2:{region}:vpc-endpoint/vpce-1",
+                                          f"arn:aws:ec2:{region}:route-table/rtb-1",
+                                          f"arn:aws:rds:{region}:cluster:bdzt-docdb"])
+
+
 FLOCI = os.environ.get("BULDOZ_TEST_FLOCI_ENDPOINT", "")
 
 
