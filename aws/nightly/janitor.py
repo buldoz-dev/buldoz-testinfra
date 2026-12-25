@@ -12,7 +12,9 @@ Three layers clean the account, each independent of the one before:
 3. this janitor: aws-nuke (pinned in aws-nuke.toml) deletes every object of
    the types the runner may create (``TYPES``, in the test region and global
    IAM) but what the filters keep. It needs no tag and no Buldoz, so leftovers
-   go even when the engine is broken or a create never got its tags.
+   go even when the engine is broken or a create never got its tags. KMS keys
+   are listed one night a week only (``WEEKLY``: aws-nuke reads every key of
+   the account, the hundreds pending deletion included, to remove none).
 
 The filters (``nuke_config``) keep an object when either holds:
 
@@ -48,7 +50,7 @@ warnings: the ceiling's denials on the bootstrap, a queue just deleted).
 Usage::
 
     python janitor.py --account 123456789012 --region eu-north-1 --out janitor.json \\
-        [--work DIR] [--nuke PATH] [--budget-seconds N] [--dry-run-only]
+        [--work DIR] [--nuke PATH] [--budget-seconds N] [--dry-run-only] [--all-types]
 
 Uses the ambient AWS credentials (the CodeBuild role). ``--endpoint`` (a local
 Floci URL only) points aws-nuke at an emulator, for the tests.
@@ -57,6 +59,7 @@ Floci URL only) points aws-nuke at an emulator, for the tests.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import re
@@ -169,6 +172,30 @@ TYPES_BY_STATEMENT = {
 }
 TYPES = [t for types in TYPES_BY_STATEMENT.values() for t in types]
 
+# Types the janitor lists on one night a week only (``WEEKLY_DAY``, UTC; any night with
+# ``--all-types``), with why. The other nights they are not in aws-nuke's config at all.
+WEEKLY = {
+    # aws-nuke's KMSKey lister (v3.69.1) reads every key of the account, DescribeKey,
+    # ListResourceTags, ListAliases and ListGrants each, before its filter drops the keys
+    # pending deletion: the tests' keys wait 7 days in that state, ~600 on 12-25, so ~2,460
+    # calls a night, for no key removed since 12-17 (CloudTrail: the janitor's last
+    # ScheduleKeyDeletion). Every key the tests make carries its Buldoz markers from its
+    # CreateKey: the tests' teardown, then the sweep (tag index, provider delete) remove
+    # them. The weekly pass is the net for what the sweep cannot see: a key of a store
+    # older than the builds it looks at (sweep.build_states), one a broken engine left, an
+    # untagged one. Such a key costs ~$1 a month until that night.
+    "KMSKey": "reads every key of the account, the ones pending deletion included",
+}
+WEEKLY_DAY = 6  # Sunday (datetime.weekday), UTC
+
+
+def types_for(day: dt.date, all_types: bool = False) -> list[str]:
+    """The aws-nuke types of the night of ``day``: ``TYPES``, but the ``WEEKLY``
+    ones on any day other than ``WEEKLY_DAY`` (unless ``all_types``)."""
+    if all_types or day.weekday() == WEEKLY_DAY:
+        return list(TYPES)
+    return [t for t in TYPES if t not in WEEKLY]
+
 # aws-nuke's property holding the object's name, for the types the runner may only
 # touch on names carrying the test prefix (policies.py: *bdzt* resources). None: the
 # resource publishes no name property (v3.69.1), so the filter and the guard read the
@@ -277,31 +304,34 @@ def running_filters(stores: Iterable[str]) -> list[dict[str, Any]]:
     return [_keep(f"tag:{prefix}{MANAGED_BY}", store) for store in sorted(stores) for prefix in ("", "role:")]
 
 
-def only_filters(approved: Mapping[str, Iterable[str]]) -> dict[str, list[dict[str, Any]]]:
+def only_filters(approved: Mapping[str, Iterable[str]], types: Iterable[str] = TYPES) -> dict[str, list[dict[str, Any]]]:
     """For the real run: per type, keep every object but those ``approved``
-    (``shared.nuke.only_filters`` over ``TYPES``)."""
-    return _nuke.only_filters(TYPES, approved)
+    (``shared.nuke.only_filters`` over ``types``, default ``TYPES``)."""
+    return _nuke.only_filters(types, approved)
 
 
 def nuke_config(account: str, region: str, endpoint: str | None = None,
-                running: Iterable[str] = (), approved: Mapping[str, Iterable[str]] | None = None) -> dict[str, Any]:
+                running: Iterable[str] = (), approved: Mapping[str, Iterable[str]] | None = None,
+                types: Iterable[str] | None = None) -> dict[str, Any]:
     """aws-nuke's configuration (JSON, which its YAML parser reads): this account
-    only, the test region and global IAM, ``TYPES``, the scope and the allowlist
-    (and the objects of the ``running`` stores: ``running_filters``; with
-    ``approved``, only those objects may go: ``only_filters``).
+    only, the test region and global IAM, ``types`` (default ``TYPES``: every
+    night's are ``types_for``), the scope and the allowlist (and the objects of
+    the ``running`` stores: ``running_filters``; with ``approved``, only those
+    objects may go: ``only_filters``).
     ``endpoint``: every service on one local emulator (Floci), region only."""
+    types = list(TYPES if types is None else types)
     filters = protected_filters()
     filters["__global__"] += running_filters(running)
     for t, more in scope_filters().items():
         filters.setdefault(t, []).extend(more)
-    for t, more in (only_filters(approved) if approved is not None else {}).items():
+    for t, more in (only_filters(approved, types) if approved is not None else {}).items():
         filters.setdefault(t, []).extend(more)
     config: dict[str, Any] = {
         "regions": ["global", region],
         "blocklist": BLOCKLIST,
         "bypass-alias-check-accounts": [account],
         "accounts": {account: {"filters": filters}},
-        "resource-types": {"includes": TYPES},
+        "resource-types": {"includes": types},
         "settings": SETTINGS,
     }
     if endpoint:
@@ -414,17 +444,24 @@ def guard(item: Mapping[str, Any], running: Iterable[str] = ()) -> str | None:
 def janitor(*, account: str, region: str, work: Path, nuke: Callable[[Path], Path], run: Runner | None = None,
             budget: float | None = None, clock: Clock = time.monotonic, endpoint: str | None = None,
             dry_run_only: bool = False, running: Iterable[str] = (),
-            still_running: Callable[[], Iterable[str]] | None = None) -> dict[str, Any]:
+            still_running: Callable[[], Iterable[str]] | None = None,
+            types: Iterable[str] | None = None) -> dict[str, Any]:
     """Dry run, guard, real run (``shared.nuke.janitor``). ``nuke(work)`` returns
     the binary (``fetch``, or a given one). ``running``: store ids of other
-    nightly runs still going, whose objects are kept. Never raises: a failure is
-    in the report (``errors``)."""
-    return _nuke.janitor(work=work, version=pinned()["version"], nuke=nuke, run=run or _run, budget=budget,
-                         clock=clock, dry_run_only=dry_run_only, running=running, still_running=still_running,
-                         config=lambda stores, approved: nuke_config(account, region, endpoint, stores, approved),
-                         command=lambda binary, config, real: command(binary, config, region, real=real),
-                         guard=guard, rules=BENIGN, tool="aws-nuke", max_removals=MAX_REMOVALS,
-                         min_budget=MIN_BUDGET)
+    nightly runs still going, whose objects are kept. ``types``: the aws-nuke
+    types of this run (default ``TYPES``; the night's: ``types_for``), the
+    ``WEEKLY`` ones left out reported as ``weekly_skipped``. Never raises: a
+    failure is in the report (``errors``)."""
+    types = list(TYPES if types is None else types)
+    report = _nuke.janitor(work=work, version=pinned()["version"], nuke=nuke, run=run or _run, budget=budget,
+                           clock=clock, dry_run_only=dry_run_only, running=running, still_running=still_running,
+                           config=lambda stores, approved: nuke_config(account, region, endpoint, stores, approved,
+                                                                       types),
+                           command=lambda binary, config, real: command(binary, config, region, real=real),
+                           guard=guard, rules=BENIGN, tool="aws-nuke", max_removals=MAX_REMOVALS,
+                           min_budget=MIN_BUDGET)
+    report["weekly_skipped"] = sorted(t for t in WEEKLY if t not in types)
+    return report
 
 
 # aws-nuke error lines that are no failure (warnings in the report, not red):
@@ -456,6 +493,8 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"stop after this long (default: {sweep.RESERVE:.0f} s before the CodeBuild build's "
                              f"timeout, else {sweep.DEFAULT_BUDGET:.0f} s)")
     parser.add_argument("--dry-run-only", action="store_true", help="list, delete nothing")
+    parser.add_argument("--all-types", action="store_true",
+                        help=f"the weekly types too ({', '.join(sorted(WEEKLY))}), whatever the day")
     parser.add_argument("--endpoint", help="a local emulator (Floci) for every service: tests only")
     parser.add_argument("--store-id", default=os.environ.get("BULDOZ_TEST_STORE_ID", sweep.LEGACY_STORE_ID),
                         help="this run's store id (default: BULDOZ_TEST_STORE_ID): its objects go")
@@ -483,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="bdz-janitor-") as tmp:
         report = janitor(account=args.account, region=args.region, work=args.work or Path(tmp), nuke=nuke,
                          budget=budget, endpoint=args.endpoint, dry_run_only=args.dry_run_only, running=running,
-                         still_running=still_running)
+                         still_running=still_running, types=types_for(dt.datetime.now(dt.UTC).date(), args.all_types))
     report["errors"] += [f"{e['call']} {e['resource']}: {e['code']}: {e['message']}" for e in errors]
     text = json.dumps(report, indent=2, sort_keys=True)
     if args.out:

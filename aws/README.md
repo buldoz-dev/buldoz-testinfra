@@ -278,7 +278,10 @@ night does.
   (an object it could not delete, a refused dry run, a download whose
   checksum differs) turn the night red. It keeps the bootstrap, test-infra,
   the account's own roles, the default VPC and AWS's keys (plan § Cleanup
-  layers); anything else of the types under test goes.
+  layers); anything else of the types under test goes. KMS keys are listed
+  on Sundays (UTC) only (`janitor.py` `WEEKLY`: aws-nuke reads every key of
+  the account, the hundreds pending deletion included); `--all-types` lists
+  them any night.
 - A build that fails before its checkout (secret empty or wrong, GitHub
   down) reports nothing on GitHub: it is red in the CodeBuild history only.
 - The budget (§ 2b) mails its recipients at 85 % and 100 % of the month's
