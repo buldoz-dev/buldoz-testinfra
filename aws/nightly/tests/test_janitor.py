@@ -4,6 +4,7 @@ the pinned download; on Floci, a real aws-nuke dry run (BULDOZ_TEST_AWS_NUKE).""
 
 from __future__ import annotations
 
+import datetime as dt
 import fnmatch
 import hashlib
 import io
@@ -617,6 +618,52 @@ def test_the_real_run_removes_only_what_the_guard_passed(tmp_path):
     assert kept(filters, obj("SQSQueue", later, QueueURL=later))
     assert kept(filters, obj("SQSQueue", QUEUE.replace(".", "x"), QueueURL=QUEUE.replace(".", "x")))  # "." is literal
     assert kept(filters, obj("EC2VPC", "vpc-new", ID="vpc-new", IsDefault="false"))  # a type with nothing approved
+
+
+def test_kms_keys_are_listed_one_night_a_week():
+    """aws-nuke's KMSKey lister reads every key of the account (4 calls each), the
+    ~600 pending deletion included, to remove none since 12-17: KMSKey is in the
+    config on WEEKLY_DAY (UTC) only, or with --all-types; every other type, every night."""
+    assert set(janitor.WEEKLY) == {"KMSKey"} <= set(janitor.TYPES)
+    week = [dt.date(2026, 12, 21) + dt.timedelta(days=i) for i in range(7)]  # Monday → Sunday
+    nights = {day.weekday(): janitor.types_for(day) for day in week}
+    assert nights[janitor.WEEKLY_DAY] == janitor.TYPES == janitor.types_for(week[0], all_types=True)
+    for weekday, types in nights.items():
+        if weekday != janitor.WEEKLY_DAY:
+            assert types == [t for t in janitor.TYPES if t != "KMSKey"]
+    # aliases stay nightly: one paged ListAliases, a tag read per alias (not per key)
+    assert "KMSAlias" in nights[0]
+
+
+def test_a_night_without_the_weekly_types_leaves_them_out_of_both_runs(tmp_path):
+    types = janitor.types_for(dt.date(2026, 12, 21))  # a Monday
+    fake = FakeNuke()
+    report = run_janitor(tmp_path, fake, budget=900, types=types)
+    configs = [json.loads(Path(c[c.index("--config") + 1]).read_text()) for c in fake.commands]
+    # the dry run and the real run (its config: only_filters over the night's types)
+    assert len(configs) == 2 and all(c["resource-types"] == {"includes": types} for c in configs)
+    assert configs[1] == janitor.nuke_config(ACCOUNT, REGION, approved={"IAMRole": ["bdzt-r1"], "SQSQueue": [QUEUE]},
+                                             types=types)
+    assert report["weekly_skipped"] == ["KMSKey"]
+    assert run_janitor(tmp_path, FakeNuke(), budget=900)["weekly_skipped"] == []  # every type (default)
+
+
+def test_main_takes_the_types_of_the_night(tmp_path, monkeypatch):
+    class Day(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt.datetime(2026, 12, 21, 2, 0, tzinfo=tz)  # a Monday
+
+    monkeypatch.setattr(janitor.dt, "datetime", Day)
+    monkeypatch.setattr(janitor, "_run", FakeNuke(dry=line(msg="No resource to delete.")))
+    monkeypatch.delenv("CODEBUILD_BUILD_ID", raising=False)
+    args = ["--account", ACCOUNT, "--region", REGION, "--nuke", "/bin/nuke", "--budget-seconds", "900"]
+    for extra, weekly in (([], False), (["--all-types"], True)):
+        work, out = tmp_path / f"w{len(extra)}", tmp_path / f"j{len(extra)}.json"
+        assert janitor.main([*args, "--work", str(work), "--out", str(out), *extra]) == 0
+        config = json.loads((work / "nuke-config.json").read_text())
+        assert ("KMSKey" in config["resource-types"]["includes"]) is weekly
+        assert json.loads(out.read_text())["weekly_skipped"] == ([] if weekly else ["KMSKey"])
 
 
 def test_a_build_started_since_the_dry_run_keeps_its_objects(tmp_path):
