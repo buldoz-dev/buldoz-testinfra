@@ -139,8 +139,10 @@ phases:
         set -a && source "$WORK/env" && set +a  # BULDOZ_TEST_STORE_ID, for the tests, the sweep and the janitor
         cd "$WORK/buldoz-aws"
         # PYTEST_ARGS: unquoted on purpose (several arguments); later ones win (`-n 0`)
+        # -n 8: the tests mostly wait on AWS; with 4 workers they took ~30 min of the 45 the
+        # builds actually get (12-26), leaving the sweep no budget (a leftover then stayed).
         # shellcheck disable=SC2086
-        uv run pytest conformance/aws -p no:cacheprovider -q -n 4 --dist loadgroup \
+        uv run pytest conformance/aws -p no:cacheprovider -q -n 8 --dist loadgroup \
           --junitxml="$WORK/results.xml" ${PYTEST_ARGS:-}
         echo "TESTS_EXIT=$?" >> "$WORK/env"
         uv run python "$INFRA/nightly/sweep.py" --account "$BULDOZ_TEST_AWS_ACCOUNT" \
