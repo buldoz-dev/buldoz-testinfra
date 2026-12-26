@@ -1,7 +1,7 @@
 {
   "//": "generated runner allows (M7.5): aws/generated.py --write, from the buldoz-aws checkout's environment; do not edit by hand",
   "meta": {
-    "mappings": "b0ac5b1330d1852b7c0415c780a9e4ed070c17e74eddafa5426cd342c319abad",
+    "mappings": "c03e482abe46f8e4758133168346b04f994fc7366f2b0f4e8708df694e7cbd40",
     "service_reference": "7f2e6f0db355f43fee893118f628baf3734d74dd0ad3ed609e7537f2e0a66145",
     "account": "111111111111",
     "region": "zz-sentinel-1"
