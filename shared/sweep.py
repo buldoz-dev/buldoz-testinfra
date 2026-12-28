@@ -29,10 +29,15 @@ The cloud's part is the **owner interface**: ``Discover`` lists
 by its Buldoz pid; ``Finished`` tells a store whose run is over.
 
 Time budget: each stack takes a rebuild (minutes on a real cloud), and the
-build must still have time for the janitor and the report. Once the budget is
-spent no stack is started: those left are reported as ``pending`` (the next
-night's sweep picks them up), and a running stack's commands are cut at the
-budget (``budget_until``).
+build must still have time for the tests, the janitor and the report. Once the
+budget is spent no stack is started: those left are reported as ``pending``
+(the next night's sweep picks them up), and a running stack's commands are cut
+at the budget (``budget_until``).
+
+When the sweep runs before the tests (the AWS nightly: the tests leave it no
+time after them), this run's store is still empty: what the tests then leave
+is only listed (``leftovers``: the markers, no rebuild, no destroy) and swept
+by the next night's run.
 """
 
 from __future__ import annotations
@@ -57,7 +62,7 @@ VALID_STORE = re.compile(r"[a-z2-7]{26}")
 
 STACK_TIMEOUT = 1800.0  # one bdz command of one stack, at most
 RESERVE = 300.0  # left for the report (and the build's own teardown) before the build's timeout
-JANITOR_RESERVE = 600.0  # left for the janitor, which runs after the sweep (and spends up to RESERVE)
+JANITOR_RESERVE = 600.0  # left for the janitor when it runs right after the sweep (it spends up to RESERVE)
 DEFAULT_BUDGET = 1800.0  # outside the runner, or without its timeout
 JOBS = 4  # stacks swept at a time; each runs bdz and a provider process, mostly waiting on the cloud
 
@@ -267,6 +272,26 @@ def sweep(*, discover: Discover, store_id: str, files: Callable[[str], Mapping[s
                           for stack in sorted(set(already) | set(going_now))}
     report["running"] = sorted(running)  # other runs still going: their objects are theirs
     return report
+
+
+def leftovers(*, discover: Discover, store_id: str,
+              deleting: Callable[[list[dict[str, str]]], Deleting] | None = None) -> dict[str, Any]:
+    """What this run's tests left: the objects still carrying ``store_id``'s
+    markers, listed once, neither rebuilt nor destroyed (the next night's sweep
+    does that, as for any finished run). ``left``: the live ones by stack;
+    ``deleting``: those already going (``sweep``'s rule); ``errors``: failed
+    listing calls."""
+    errors: list[dict[str, str]] = []
+    going = deleting(errors) if deleting is not None else (lambda oid: False)
+    found = discover(lambda store: store == store_id, [store_id], errors)
+    left, already = split({stack: ids for (_, stack), ids in found.items()}, going)
+    return {"store_id": store_id, "left": left, "deleting": already, "errors": errors}
+
+
+def leftovers_exit_code(report: Mapping[str, Any]) -> int:
+    """The listing's exit: 1 when a listing call failed (what it hid is
+    unknown). Leftovers themselves are no failure: the next night sweeps them."""
+    return 1 if report["errors"] else 0
 
 
 def exit_code(report: Mapping[str, Any]) -> int:

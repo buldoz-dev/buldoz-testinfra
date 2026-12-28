@@ -35,20 +35,32 @@ report). A call that fails while listing (an AccessDenied) is recorded in
 ``errors`` and the sweep goes on with what it found. Output: a JSON report on
 stdout or ``--out``, read by report.py.
 
+Order in the nightly build (buildspec.yml): this sweep **before** the tests
+(``--before-tests``), so the leftovers of earlier runs go while the build
+still has time; then the tests; then ``--leftovers``: this run's markers
+listed once, no rebuild, no destroy (seconds), so what the tests left is
+reported the same night and swept by the next night's run (its store is then
+a finished run's); then janitor.py; then report.py. Until 12-28 the sweep ran
+after the tests, which take ~29 min of the 45 the builds get
+(``OBSERVED_TIMEOUT_MINUTES``): it was left almost no budget, and a stack
+stayed "left to the next sweep (time budget)" night after night.
+
 Time budget: each stack takes a rebuild (~3 min on real AWS), and the build
-must still have time for report.py (12-16: the sweep ran into CodeBuild's
+must still have time for the rest (12-16: the sweep ran into CodeBuild's
 timeout, nothing was reported). Once ``--budget-seconds`` are spent no stack
 is started: those left are reported as ``pending`` (the next night's sweep
 picks them up), and a running stack's commands are cut at the budget.
-Default: until ``RESERVE`` + ``JANITOR_RESERVE`` seconds before the build's
-timeout (``CODEBUILD_START_TIME`` + ``BULDOZ_NIGHTLY_TIMEOUT_MINUTES``, both
-set in CodeBuild: janitor.py runs next, until ``RESERVE``), else
-``DEFAULT_BUDGET``.
+``--before-tests``: ``BEFORE_TESTS_BUDGET``. Default: until ``RESERVE`` +
+``JANITOR_RESERVE`` seconds before the build's timeout
+(``CODEBUILD_START_TIME`` + ``BULDOZ_NIGHTLY_TIMEOUT_MINUTES``, both set in
+CodeBuild: janitor.py may run next, until ``RESERVE``), else
+``DEFAULT_BUDGET``; ``--before-tests`` never goes past it either.
 
 Usage::
 
     python sweep.py --account 123456789012 --region eu-north-1 [--bdz bdz] [--out sweep.json] \
-        [--budget-seconds N] [--jobs N] [--project buldoz-nightly-aws] [--store-id ID]
+        [--before-tests | --budget-seconds N] [--jobs N] [--project buldoz-nightly-aws] [--store-id ID]
+    python sweep.py --leftovers --region eu-north-1 [--out leftovers.json] [--store-id ID]
     python sweep.py --store-id-for "$CODEBUILD_BUILD_ID"   # the run's store id
 
 Uses the ambient AWS credentials (and ``AWS_ENDPOINT_URL`` when set: Floci).
@@ -339,6 +351,17 @@ def being_deleted(clients: Callable[[str], Any], errors: list[dict[str, str]]) -
 OBSERVED_TIMEOUT_MINUTES = 45.0
 
 
+# The sweep runs before the tests (module docstring), which are not budgeted: it gets at
+# most this much. The build gets 45 min (OBSERVED_TIMEOUT_MINUTES); the checkout takes
+# ~15 s, the tests 27.5-29.5 min (12-25..12-28, on 4 workers as on 8). A sweep that spends
+# all 10 min ends the tests ~40 min in: the janitor (until RESERVE before the timeout) then
+# has no time and is skipped (status pending, not red), report.py still has ~5 min. A
+# usual night has a stack or two to sweep, ~3 min each, JOBS at a time: the janitor keeps
+# ~7 min. What 10 min cannot reach is pending, for the next night (the status is pending
+# too, so the deploy does not skip that night).
+BEFORE_TESTS_BUDGET = 600.0
+
+
 def default_budget(env: Mapping[str, str], now: float, reserve: float = RESERVE) -> float:
     """Seconds a step may spend: until ``reserve`` before the CodeBuild
     build's timeout (the project's, capped at ``OBSERVED_TIMEOUT_MINUTES``)
@@ -381,6 +404,14 @@ def sweep(*, tagging: Any, iam: Any, store_id: str, account: str, region: str, b
                         budget=budget, clock=clock, delete=delete, deleting=deleting, finished=finished,
                         jobs=jobs,
                         files=lambda stack: project_files(stack, account=account, region=region, bundle=bundle))
+
+
+def leftovers(*, tagging: Any, iam: Any, store_id: str,
+              deleting: Callable[[list[dict[str, str]]], Deleting] | None = None) -> dict[str, Any]:
+    """What this run's tests left (``shared.sweep.leftovers``): ``store_id``'s
+    markers through the tagging API and IAM, listed once, nothing destroyed."""
+    return _sweep.leftovers(discover=lambda accept, values, errors: _discover(tagging, iam, accept, values, errors),
+                            store_id=store_id, deleting=deleting)
 
 
 def provider_delete(bundle: str, region: str) -> Deleter:
@@ -453,6 +484,14 @@ def _finished(region: str, project: str) -> Callable[[list[dict[str, str]]], Fin
     return lambda errors: finished_runs(codebuild_client(region), project, errors)
 
 
+def _write(report: Mapping[str, Any], out: str | None) -> None:
+    text = json.dumps(report, indent=2, sort_keys=True)
+    if out:
+        Path(out).write_text(text + "\n", "utf-8")
+    else:
+        print(text)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--account")
@@ -468,17 +507,32 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bdz", default="bdz", help="the bdz command (split on spaces)")
     parser.add_argument("--bundle", help="AWS registry bundle (default: the installed buldoz_aws one)")
     parser.add_argument("--out", help="write the JSON report here (default stdout)")
-    parser.add_argument("--budget-seconds", type=float,
-                        help=f"stop starting stacks after this long (default: {RESERVE + JANITOR_RESERVE:.0f} s "
-                             f"before the CodeBuild build's timeout, else {DEFAULT_BUDGET:.0f} s)")
+    when = parser.add_mutually_exclusive_group()
+    when.add_argument("--budget-seconds", type=float,
+                      help=f"stop starting stacks after this long (default: {RESERVE + JANITOR_RESERVE:.0f} s "
+                           f"before the CodeBuild build's timeout, else {DEFAULT_BUDGET:.0f} s)")
+    when.add_argument("--before-tests", action="store_true",
+                      help=f"the sweep before the tests: a budget of {BEFORE_TESTS_BUDGET:.0f} s at most")
+    when.add_argument("--leftovers", action="store_true",
+                      help="list this run's markers only (what its tests left), no rebuild, no destroy")
     args = parser.parse_args(argv)
     if args.store_id_for:
         print(store_id_for(args.store_id_for))
         return 0
+    if args.leftovers:
+        if not args.region:
+            parser.error("--region (or AWS_REGION) is required")
+        tagging, iam = _clients(args.region)
+        listed = leftovers(tagging=tagging, iam=iam, store_id=args.store_id, deleting=_deleting(args.region))
+        _write(listed, args.out)
+        # leftovers are no failure (report.py lists them, the next night sweeps them); a failed listing is
+        return _sweep.leftovers_exit_code(listed)
     if not args.account or not args.region:
         parser.error("--account and --region (or AWS_REGION) are required")
     budget = args.budget_seconds if args.budget_seconds is not None \
         else default_budget(os.environ, time.time(), reserve=RESERVE + JANITOR_RESERVE)
+    if args.before_tests:
+        budget = min(budget, BEFORE_TESTS_BUDGET)
     bundle = args.bundle
     if not bundle:
         from buldoz_aws.provider import BUNDLE
@@ -489,11 +543,7 @@ def main(argv: list[str] | None = None) -> int:
                    bundle=bundle, bdz=args.bdz.split(), budget=budget, delete=provider_delete(bundle, args.region),
                    deleting=_deleting(args.region), jobs=args.jobs,
                    finished=_finished(args.region, args.project) if args.project else None)
-    text = json.dumps(report, indent=2, sort_keys=True)
-    if args.out:
-        Path(args.out).write_text(text + "\n", "utf-8")
-    else:
-        print(text)
+    _write(report, args.out)
     # pending stacks (time budget) are not a failure: the next night sweeps them
     return _sweep.exit_code(report)
 

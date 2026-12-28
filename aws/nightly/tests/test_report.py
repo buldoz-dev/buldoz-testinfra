@@ -309,3 +309,59 @@ def test_no_account_id_reaches_github(tmp_path, monkeypatch):
     assert report.redact({"u": ["https://x/codebuild/123456789012/projects/p"], "n": 7}, ()) == {
         "u": ["https://x/codebuild/<account>/projects/p"], "n": 7}
     assert report.redact("build 1734567890123 took 123456789012 ms", ()) == "build 1734567890123 took 123456789012 ms"
+
+
+# --------------------------------------------------------------------------- sweep before the tests, leftovers after
+
+
+def leftovers_file(tmp_path, left=None, errors=None):
+    path = tmp_path / "leftovers.json"
+    path.write_text(json.dumps({"store_id": "s", "left": left or {}, "deleting": {}, "errors": errors or []}))
+    return path
+
+
+def run_with_leftovers(gh, tmp_path, leftovers, sweep=None, **kwargs):
+    return report.publish(report.GitHub("ghs_fake", REPO, transport=gh), sha=SHA, engine=ENGINE, url=None,
+                          tests=report.junit_results(junit(tmp_path, **kwargs)),
+                          sweep=report.sweep_results(sweep or sweep_file(tmp_path)),
+                          leftovers=report.leftovers_results(leftovers))
+
+
+def test_earlier_runs_leftovers_the_sweep_removed_are_not_red(tmp_path):
+    """The sweep runs before the tests: what it destroyed of earlier runs was
+    reported by those runs; a clean sweep and no leftovers is a success."""
+    path = tmp_path / "sweep.json"
+    path.write_text(json.dumps({"found": {"buldoznightlyx/matrix-bdzt1": ["arn:a"]},
+                                "stacks": [{"stack": "buldoznightlyx/matrix-bdzt1"}], "left": {}, "pending": {}}))
+    gh = FakeGitHub()
+    outcome = run_with_leftovers(gh, tmp_path, leftovers_file(tmp_path), sweep=path)
+    assert outcome["green"] and outcome["state"] == "success"
+    assert outcome["summary"] == "3 passed, 0 failed, 0 skipped"
+
+
+def test_what_the_tests_left_is_listed_pending_not_red(tmp_path):
+    """The next night's sweep destroys it (and is red then if it cannot); the
+    status is pending, so the deploy does not skip that night."""
+    left = {"net-bdzt1": ["arn:aws:sqs:eu-west-1:1:jobs", "arn:role/w1"], "kit-2": ["arn:k"]}
+    gh = FakeGitHub()
+    outcome = run_with_leftovers(gh, tmp_path, leftovers_file(tmp_path, left))
+    assert outcome["green"] and outcome["state"] == gh.statuses[-1]["state"] == "pending"
+    assert outcome["summary"] == ("3 passed, 0 failed, 0 skipped; tests left 3 object(s) in 2 stack(s) "
+                                  "for the next sweep")
+    assert outcome["action"] == "none"
+
+    red = run_with_leftovers(gh, tmp_path, leftovers_file(tmp_path, left), failures=1)
+    body = gh.issues[red["issue"]]["body"]
+    assert "**Left by this run's tests" in body and "`net-bdzt1: arn:aws:sqs:eu-west-1:1:jobs`" in body
+    assert "`kit-2: arn:k`" in body and "Left over after the sweep" not in body
+
+
+def test_a_failed_or_missing_leftovers_listing_is_red(tmp_path):
+    errors = [{"call": "tag:GetResources", "resource": "", "code": "AccessDenied", "message": "no"}]
+    gh = FakeGitHub()
+    outcome = run_with_leftovers(gh, tmp_path, leftovers_file(tmp_path, errors=errors))
+    assert not outcome["green"] and outcome["summary"].endswith("; leftovers listing: 1 failure(s)")
+    assert "listing: tag:GetResources: AccessDenied" in gh.issues[outcome["issue"]]["body"]
+
+    outcome = run_with_leftovers(FakeGitHub(), tmp_path, tmp_path / "absent.json")
+    assert not outcome["green"] and outcome["summary"].endswith("no leftovers report (absent.json missing)")

@@ -583,3 +583,79 @@ def test_the_sweep_leaves_time_for_the_janitor(tmp_path, monkeypatch):
                        "--out", str(tmp_path / "s.json")]) == 0
     # min(90, 45) - 25 - 5 (report) - 10 (janitor) = 5 min
     assert seen == [5 * 60] and sweep.JANITOR_RESERVE == 600
+
+
+# --------------------------------------------------------------------------- before the tests, leftovers after
+
+
+def _capture_budget(monkeypatch, now_minutes):
+    started = 1_000_000.0
+    monkeypatch.setenv("CODEBUILD_START_TIME", str(int(started * 1000)))
+    monkeypatch.setenv("BULDOZ_NIGHTLY_TIMEOUT_MINUTES", "90")
+    monkeypatch.setattr(sweep.time, "time", lambda: started + now_minutes * 60)
+    seen = []
+    monkeypatch.setattr(sweep, "sweep", lambda **kwargs: seen.append(kwargs["budget"]) or {
+        "found": {}, "stacks": [], "errors": [], "left": {}, "pending": {}})
+    monkeypatch.setattr(sweep, "_clients", lambda region: (None, None))
+    return seen
+
+
+def test_the_sweep_before_the_tests_gets_a_fixed_budget(tmp_path, monkeypatch):
+    """12-25..12-28: after the tests (~29 of the 45 min) the sweep had ~1 min,
+    and a stack stayed pending night after night. Before them it gets
+    BEFORE_TESTS_BUDGET, never more than the build has left."""
+    seen = _capture_budget(monkeypatch, now_minutes=0.25)  # right after the checkout
+    args = ["--account", "000000000000", "--region", "eu-west-3", "--bundle", "/b", "--out", str(tmp_path / "s.json")]
+    assert sweep.main([*args, "--before-tests"]) == 0
+    assert seen == [sweep.BEFORE_TESTS_BUDGET] == [600.0]
+    # a build started late (by hand, after a long checkout): still never past the janitor's reserve
+    seen = _capture_budget(monkeypatch, now_minutes=25)
+    assert sweep.main([*args, "--before-tests"]) == 0
+    assert seen == [5 * 60]  # min(90, 45) - 25 - 5 (report) - 10 (janitor)
+    with pytest.raises(SystemExit):
+        sweep.main([*args, "--before-tests", "--budget-seconds", "60"])
+
+
+def test_leftovers_lists_this_runs_markers_and_destroys_nothing(tmp_path, monkeypatch):
+    """After the tests: this run's store only (earlier runs were swept before
+    the tests), no bdz command, what is being deleted apart."""
+    tagging = FakeTagging({"": {"ResourceTagMappingList": [
+        _tagged("arn:mine", OWN, "net-a"), _tagged(KEY + "pending", OWN, "kit-upd")]}})
+    iam = FakeIam([{"RoleName": "w1", "Arn": "arn:role/w1"}], {"w1": {"buldoz:managed-by": OWN,
+                                                                       "buldoz:stack": "net-a"}})
+    monkeypatch.setattr(sweep, "_clients", lambda region: (tagging, iam))
+    monkeypatch.setattr(sweep, "_deleting", lambda region: lambda errors: lambda arn: "pending" in arn)
+    monkeypatch.setattr(sweep, "_run", lambda *a: pytest.fail("the listing ran a bdz command"))
+    out = tmp_path / "leftovers.json"
+    assert sweep.main(["--leftovers", "--region", "eu-north-1", "--store-id", OWN, "--out", str(out)]) == 0
+    data = json.loads(out.read_text())
+    assert data == {"store_id": OWN, "left": {"net-a": ["arn:mine", "arn:role/w1"]},
+                    "deleting": {"kit-upd": [KEY + "pending"]}, "errors": []}
+    assert tagging.calls[0]["TagFilters"] == [{"Key": "buldoz:managed-by", "Values": [OWN]}]
+
+
+def test_a_failed_leftovers_listing_exits_1(tmp_path, monkeypatch):
+    class Denied:
+        def get_resources(self, **kwargs):
+            raise RuntimeError("AccessDenied")
+
+    monkeypatch.setattr(sweep, "_clients", lambda region: (Denied(), FakeIam([], {})))
+    monkeypatch.setattr(sweep, "_deleting", lambda region: lambda errors: lambda arn: False)
+    out = tmp_path / "leftovers.json"
+    assert sweep.main(["--leftovers", "--region", "eu-north-1", "--store-id", OWN, "--out", str(out)]) == 1
+    assert [e["call"] for e in json.loads(out.read_text())["errors"]] == ["tag:GetResources"]
+
+
+def test_the_nightly_sweeps_before_the_tests_and_lists_after_them():
+    """buildspec.yml: sweep (budgeted) → tests on 4 workers → leftovers listing
+    → janitor → report, which reads all four; the build is red with any step."""
+    spec = (Path(sweep.__file__).parent / "buildspec.yml").read_text("utf-8")
+    build = spec[spec.index("  build:"):spec.index("  post_build:")]
+    order = [build.index(step) for step in ("sweep.py\" --account", "--before-tests", "uv run pytest conformance/aws",
+                                            "sweep.py\" --leftovers", "janitor.py")]
+    assert order == sorted(order), order
+    assert build.count("sweep.py") == 2 and " -n 4 " in build  # 8 overloaded the machine (12-27, 12-28)
+    post = spec[spec.index("  post_build:"):]
+    assert '--sweep "$WORK/sweep.json"' in post and '--leftovers "$WORK/leftovers.json"' in post
+    for step in ("TESTS", "SWEEP", "LEFTOVERS", "JANITOR"):
+        assert f'echo "{step}_EXIT=$?"' in build and f"${{{step}_EXIT:-1}} != 0" in post

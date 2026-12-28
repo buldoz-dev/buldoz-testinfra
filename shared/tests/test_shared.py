@@ -122,6 +122,30 @@ def test_the_sweep_works_through_any_owner_listing(tmp_path):
     assert sweep.exit_code(report) == 1
 
 
+def test_leftovers_list_this_runs_store_only_and_destroy_nothing():
+    """After the tests: this run's markers, listed once (the sweep ran before
+    the tests); leftovers are no failure, a failed listing call is."""
+    store = sweep.store_id_for("project:build-1", "bdzrun")
+    other = sweep.store_id_for("project:build-0", "bdzrun")
+    listed = {(store, "net-a"): ["id-1", "id-going"], (other, "net-b"): ["id-2"]}
+    seen = []
+
+    def discover(accept, values, errors):
+        seen.append(values)
+        return {key: ids for key, ids in listed.items() if accept(key[0])}
+
+    report = sweep.leftovers(discover=discover, store_id=store, deleting=lambda errors: lambda oid: "going" in oid)
+    assert report == {"store_id": store, "left": {"net-a": ["id-1"]}, "deleting": {"net-a": ["id-going"]},
+                      "errors": []}
+    assert seen == [[store]] and sweep.leftovers_exit_code(report) == 0
+
+    def denied(accept, values, errors):
+        sweep.record(errors, "list", RuntimeError("denied"))
+        return {}
+
+    assert sweep.leftovers_exit_code(sweep.leftovers(discover=denied, store_id=store)) == 1
+
+
 def test_the_budget_ends_a_reserve_before_the_build_does():
     assert sweep.budget_until(1000.0, 60, now=1000.0 + 25 * 60, reserve=300) == 30 * 60
     assert sweep.budget_until(1000.0, 60, now=1000.0 + 59 * 60) == 0
