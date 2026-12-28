@@ -8,7 +8,9 @@ Three layers clean the account, each independent of the one before:
 
 1. each test's own teardown (``bdz apply --destroy``);
 2. sweep.py: rebuild from the ownership tags, then destroy (Buldoz's own
-   model, so it also tests ``state rebuild``);
+   model, so it also tests ``state rebuild``); it runs before the tests, on
+   what earlier runs left, so this janitor (after the tests) is the first to
+   reach what tonight's tests leave, and the next night's sweep the second;
 3. this janitor: aws-nuke (pinned in aws-nuke.toml) deletes every object of
    the types the runner may create (``TYPES``, in the test region and global
    IAM) but what the filters keep. It needs no tag and no Buldoz, so leftovers
@@ -38,10 +40,12 @@ The account must be the only one in the config (aws-nuke refuses any other);
 it has no alias, so the alias check is bypassed for that account only
 (``--no-alias-check`` + ``bypass-alias-check-accounts``).
 
-Time budget: as sweep.py (``sweep.default_budget``: until ``sweep.RESERVE``
-before the build's timeout; the sweep keeps ``sweep.JANITOR_RESERVE`` for this
-run). Too little left: not run, reported as pending, not red; a run cut at
-the budget: what it did not finish is reported, not red.
+Time budget: ``sweep.default_budget``: until ``sweep.RESERVE`` before the
+build's timeout, from the build's start time, whatever ran before (the sweep
+before the tests spends at most ``sweep.BEFORE_TESTS_BUDGET``; a sweep run
+right before this janitor keeps it ``sweep.JANITOR_RESERVE``). Too little left
+(``MIN_BUDGET``): not run, reported as pending, not red; a run cut at the
+budget: what it did not finish is reported, not red.
 
 Output: a JSON report (``--out``) read by report.py: what was removed, what
 failed (red), errors aws-nuke logged (red, but the ``BENIGN`` ones, listed as

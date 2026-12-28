@@ -18,7 +18,7 @@ Usage::
 
     python report.py --secret-id buldoz-bootstrap/github-app --repo buldoz-dev/buldoz-aws \\
         --sha <commit> --engine <buldoz commit> --junit results.xml --sweep sweep.json \\
-        [--janitor janitor.json] [--url <build url>] \\
+        [--leftovers leftovers.json] [--janitor janitor.json] [--url <build url>] \\
         [--testinfra-repo buldoz-dev/buldoz-testinfra --testinfra-sha <commit>]
 """
 
@@ -52,6 +52,7 @@ from shared.results import (  # noqa: E402,F401
     MAX_LISTED,
     janitor_results,
     junit_results,
+    leftovers_results,
     sweep_results,
     unfinished,
     verdict,
@@ -102,19 +103,21 @@ def run_text(sha: str, engine: str, testinfra: str | None = None) -> str:
 
 
 def details(*, sha: str, engine: str, url: str | None, summary: str, tests: dict[str, Any],
-            sweep: dict[str, Any], janitor: dict[str, Any] | None = None, testinfra: str | None = None) -> str:
+            sweep: dict[str, Any], janitor: dict[str, Any] | None = None, testinfra: str | None = None,
+            leftovers: dict[str, Any] | None = None) -> str:
     return _results.details(run=run_text(sha, engine, testinfra), url=url, summary=summary, tests=tests,
-                            sweep=sweep, janitor=janitor)
+                            sweep=sweep, janitor=janitor, leftovers=leftovers)
 
 
 def publish(gh: GitHub, *, sha: str, engine: str, url: str | None, tests: dict[str, Any],
             sweep: dict[str, Any], janitor: dict[str, Any] | None = None,
-            testinfra: tuple[GitHub, str] | None = None) -> dict[str, Any]:
+            testinfra: tuple[GitHub, str] | None = None, leftovers: dict[str, Any] | None = None) -> dict[str, Any]:
     """Status on the buldoz-aws commit, the streak, then the same status on
-    ``testinfra`` (its repository and commit) when given."""
+    ``testinfra`` (its repository and commit) when given. ``sweep``: the sweep
+    run before the tests; ``leftovers``: what the tests left, listed after them."""
     return _results.publish(gh, sha=sha, run=run_text(sha, engine, testinfra[1] if testinfra else None),
                             url=url, tests=tests, sweep=sweep, janitor=janitor, prefix="real AWS: ",
-                            also=[testinfra] if testinfra else [])
+                            also=[testinfra] if testinfra else [], leftovers=leftovers)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -127,7 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--testinfra-repo", default=os.environ.get("TESTINFRA_REPO", TESTINFRA_REPO))
     parser.add_argument("--testinfra-sha", help="the buldoz-testinfra commit the night ran (status there too)")
     parser.add_argument("--junit", type=Path, required=True)
-    parser.add_argument("--sweep", type=Path)
+    parser.add_argument("--sweep", type=Path, help="the sweep's report (sweep.py, before the tests)")
+    parser.add_argument("--leftovers", type=Path, help="what the tests left (sweep.py --leftovers, after them)")
     parser.add_argument("--janitor", type=Path)
     parser.add_argument("--url", default=os.environ.get("CODEBUILD_BUILD_URL"))
     args = parser.parse_args(argv)
@@ -138,7 +142,8 @@ def main(argv: list[str] | None = None) -> int:
     testinfra = (GitHub(token, args.testinfra_repo), args.testinfra_sha) if args.testinfra_sha else None
     outcome = publish(GitHub(token, args.repo), sha=args.sha, engine=args.engine, url=args.url,
                       tests=junit_results(args.junit), sweep=sweep_results(args.sweep),
-                      janitor=janitor_results(args.janitor), testinfra=testinfra)
+                      janitor=janitor_results(args.janitor), testinfra=testinfra,
+                      leftovers=leftovers_results(args.leftovers))
     print(json.dumps(outcome))
     return 0
 

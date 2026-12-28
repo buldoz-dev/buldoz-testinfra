@@ -7,9 +7,10 @@
 # main), buldoz-testinfra (TESTINFRA_REF: the commit the deploy job just
 # applied, else main), the engine at the commit pinned in BULDOZ_REV and
 # buldoz-python at the commit that engine commit pins in BULDOZ_PYTHON_REV,
-# runs buldoz-aws's real-AWS suite, sweeps what the tests left behind, runs the
-# janitor (aws-nuke) on what is still there, then report.py puts the result on
-# GitHub (commit statuses on both commits + failure-streak issue in buldoz-aws).
+# sweeps what earlier runs left behind, runs buldoz-aws's real-AWS suite, lists
+# what the tests left (swept by the next night's run), runs the janitor
+# (aws-nuke) on what is still there, then report.py puts the result on GitHub
+# (commit statuses on both commits + failure-streak issue in buldoz-aws).
 # The scripts of buldoz-testinfra run in buldoz-aws's environment (uv run there).
 #
 # Set by the project: BULDOZ_TEST_AWS_ACCOUNT, BULDOZ_TEST_AWS_REGION,
@@ -20,12 +21,16 @@
 #
 # report.py runs in post_build, which CodeBuild runs after a failed build phase
 # too, but not after a timed-out build (12-16: the sweep ran into the timeout,
-# nothing was reported). sweep.py therefore stops starting stacks 15 minutes
-# before the project's timeout (CODEBUILD_START_TIME + BULDOZ_NIGHTLY_TIMEOUT_MINUTES),
-# janitor.py 5 minutes before it: the rest is reported as pending, for the next night.
+# nothing was reported). The sweep runs first, before the tests: they take ~29 of
+# the 45 minutes the builds actually get (sweep.py OBSERVED_TIMEOUT_MINUTES), and
+# after them it had no time left (a stack stayed "left to the next sweep" night
+# after night). It gets 10 minutes (sweep.py BEFORE_TESTS_BUDGET); janitor.py stops
+# 5 minutes before the timeout (CODEBUILD_START_TIME + BULDOZ_NIGHTLY_TIMEOUT_MINUTES):
+# the rest is reported as pending, for the next night. What the tests leave is only
+# listed after them (sweep.py --leftovers: reported, not red) and swept the next night.
 #
 # One store id per build (sweep.py store_id_for, from CODEBUILD_BUILD_ID): each
-# build sweeps its own objects and those of builds known to be over, and its
+# build sweeps the objects of builds known to be over (its own are listed), and its
 # janitor keeps the objects of builds still running and deletes only what its
 # guard passed. The deploy starts no build while one runs (deploy.py
 # nightly_running); a build started by hand may still overlap.
@@ -138,17 +143,26 @@ phases:
         set +e -uo pipefail  # a red step must not stop the build: its exit is recorded
         set -a && source "$WORK/env" && set +a  # BULDOZ_TEST_STORE_ID, for the tests, the sweep and the janitor
         cd "$WORK/buldoz-aws"
-        # PYTEST_ARGS: unquoted on purpose (several arguments); later ones win (`-n 0`)
-        # -n 8: the tests mostly wait on AWS; with 4 workers they took ~30 min of the 45 the
-        # builds actually get (12-26), leaving the sweep no budget (a leftover then stayed).
-        # shellcheck disable=SC2086
-        uv run pytest conformance/aws -p no:cacheprovider -q -n 8 --dist loadgroup \
-          --junitxml="$WORK/results.xml" ${PYTEST_ARGS:-}
-        echo "TESTS_EXIT=$?" >> "$WORK/env"
+        # The sweep first: earlier runs' leftovers (stores of finished builds), within
+        # BEFORE_TESTS_BUDGET; what it cannot reach is pending, for the next night.
         uv run python "$INFRA/nightly/sweep.py" --account "$BULDOZ_TEST_AWS_ACCOUNT" \
           --region "$BULDOZ_TEST_AWS_REGION" --bdz "$WORK/buldoz-aws/.venv/bin/bdz" \
-          --out "$WORK/sweep.json"
+          --before-tests --out "$WORK/sweep.json"
         echo "SWEEP_EXIT=$?" >> "$WORK/env"
+        # PYTEST_ARGS: unquoted on purpose (several arguments); later ones win (`-n 0`)
+        # -n 4: one long chain of tests that must run in sequence sets the duration (~29 min),
+        # not the worker count. -n 8 (12-27, 12-28) was no faster and overloaded the
+        # BUILD_GENERAL1_SMALL machine: plugin starts over 30 s, calls past their deadlines,
+        # providers gone ("connection refused"), tests red.
+        # shellcheck disable=SC2086
+        uv run pytest conformance/aws -p no:cacheprovider -q -n 4 --dist loadgroup \
+          --junitxml="$WORK/results.xml" ${PYTEST_ARGS:-}
+        echo "TESTS_EXIT=$?" >> "$WORK/env"
+        # What the tests left: this run's markers, listed (seconds), nothing destroyed; the
+        # next night's sweep destroys them. Reported (status pending), red only if a listing fails.
+        uv run python "$INFRA/nightly/sweep.py" --leftovers --region "$BULDOZ_TEST_AWS_REGION" \
+          --out "$WORK/leftovers.json"
+        echo "LEFTOVERS_EXIT=$?" >> "$WORK/env"
         # Janitor (plan § Cleanup layers): aws-nuke, pinned and checksummed in aws/nightly/aws-nuke.toml,
         # removes what the tests and the sweep left but the allowlist; stops 5 min before the timeout.
         uv run python "$INFRA/nightly/janitor.py" --account "$BULDOZ_TEST_AWS_ACCOUNT" \
@@ -164,7 +178,8 @@ phases:
         uv run python "$INFRA/nightly/report.py" --repo "$PROVIDER_REPO" --sha "$PROVIDER_SHA" \
           --testinfra-repo "$TESTINFRA_REPO" --testinfra-sha "$TESTINFRA_SHA" \
           --engine "$ENGINE_SHA" --junit "$WORK/results.xml" --sweep "$WORK/sweep.json" \
-          --janitor "$WORK/janitor.json"
+          --leftovers "$WORK/leftovers.json" --janitor "$WORK/janitor.json"
         report=$?
         # The CodeBuild build is red too when the night is, so the console agrees with GitHub.
-        exit $(( ${TESTS_EXIT:-1} != 0 || ${SWEEP_EXIT:-1} != 0 || ${JANITOR_EXIT:-1} != 0 || report != 0 ))
+        exit $(( ${TESTS_EXIT:-1} != 0 || ${SWEEP_EXIT:-1} != 0 || ${LEFTOVERS_EXIT:-1} != 0 \
+                 || ${JANITOR_EXIT:-1} != 0 || report != 0 ))

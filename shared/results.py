@@ -1,19 +1,24 @@
 """A night's results → its verdict and what is said on GitHub, for any cloud.
 
-Inputs: pytest's ``--junitxml`` file, the sweep's JSON report (``shared.sweep``)
-and the janitor's (``shared.nuke``).
+Inputs: pytest's ``--junitxml`` file, the sweep's JSON report (``shared.sweep``
+``sweep``), the listing of what this run's tests left (``shared.sweep``
+``leftovers``, when the sweep ran before the tests) and the janitor's
+(``shared.nuke``).
 
 A red night = a failed or errored test, no test results at all (the suite
-crashed), a sweep that failed or left objects behind (leftovers are a provider
-bug), or a janitor that failed. Stacks the sweep's time budget did not reach
-(``pending``) and what the janitor removed or had no time for are listed, not
-red.
+crashed), a sweep that failed or left objects behind (a destroy that missed
+them: a provider bug), a listing of the tests' leftovers that failed, or a
+janitor that failed. Stacks the sweep's time budget did not reach
+(``pending``), what this run's tests left (the next night's sweep destroys
+it, and says then if it cannot) and what the janitor removed or had no time
+for are listed, not red. What the sweep removed (earlier runs' leftovers
+included) is neither.
 
-A night whose cleanup the time budget cut (sweep stacks pending, janitor not
-run or cut) is not red, but not ``success`` either: the status is
-``pending``. The deploy skips the nightly for a week after a ``success``
-(``shared.schedule``); a cleanup left unfinished must not wait that long, so
-the next night runs.
+A night whose cleanup is unfinished (sweep stacks pending, objects the tests
+left for the next sweep, janitor not run or cut) is not red, but not
+``success`` either: the status is ``pending``. The deploy skips the nightly
+for a week after a ``success`` (``shared.schedule``); a cleanup left
+unfinished must not wait that long, so the next night runs.
 """
 
 from __future__ import annotations
@@ -73,6 +78,21 @@ def sweep_results(path: Path | None) -> dict[str, Any]:
             "pending": pending}
 
 
+def leftovers_results(path: Path | None) -> dict[str, Any]:
+    """The listing of what this run's tests left (``shared.sweep.leftovers``):
+    ``left`` (``stack: object``, for the next night's sweep), ``failed`` (the
+    listing calls that failed: what they hid is unknown)."""
+    if path is None:
+        return {"ran": False}
+    if not path.is_file():
+        return {"ran": False, "error": f"no leftovers report ({path.name} missing)"}
+    report = json.loads(path.read_text())
+    left = [f"{stack}: {oid}" for stack, ids in sorted((report.get("left") or {}).items()) for oid in ids]
+    failed = [" ".join(filter(None, ["listing:", e["call"], e.get("resource")])) + f": {e['code']}"
+              for e in report.get("errors") or []]
+    return {"ran": True, "left": left, "stacks": len(report.get("left") or {}), "failed": failed}
+
+
 def janitor_results(path: Path | None) -> dict[str, Any]:
     """The janitor's report: what failed (red), what it removed (what the
     teardown and the sweep missed: listed), what its time budget cut."""
@@ -90,8 +110,8 @@ def janitor_results(path: Path | None) -> dict[str, Any]:
     return {"ran": True, "failed": failed, "removed": removed, "unfinished": unfinished, "pending": pending}
 
 
-def verdict(tests: dict[str, Any], sweep: dict[str, Any],
-            janitor: dict[str, Any] | None = None) -> tuple[bool, str]:
+def verdict(tests: dict[str, Any], sweep: dict[str, Any], janitor: dict[str, Any] | None = None,
+            leftovers: dict[str, Any] | None = None) -> tuple[bool, str]:
     if not tests.get("ran"):
         return False, tests["error"]
     bad = tests["failures"] + tests["errors"]
@@ -109,6 +129,17 @@ def verdict(tests: dict[str, Any], sweep: dict[str, Any],
             green = False
         elif pending:
             parts.append(f"sweep:{later.removeprefix(',')}")
+    leftovers = leftovers or {}
+    if leftovers.get("error"):
+        parts.append(leftovers["error"])
+        green = False
+    elif leftovers.get("ran"):
+        if leftovers["failed"]:
+            parts.append(f"leftovers listing: {len(leftovers['failed'])} failure(s)")
+            green = False
+        if leftovers["left"]:
+            parts.append(f"tests left {len(leftovers['left'])} object(s) in {leftovers['stacks']} stack(s) "
+                         "for the next sweep")
     janitor = janitor or {}
     if janitor.get("error"):
         parts.append(janitor["error"])
@@ -132,7 +163,7 @@ def listing(title: str, items: list[str]) -> str:
 
 
 def details(*, run: str, url: str | None, summary: str, tests: dict[str, Any], sweep: dict[str, Any],
-            janitor: dict[str, Any] | None = None) -> str:
+            janitor: dict[str, Any] | None = None, leftovers: dict[str, Any] | None = None) -> str:
     """The issue text of a night; ``run`` names what ran (commits, engine)."""
     logs = f" ([logs]({url}))" if url else ""
     text = f"Run on {run}{logs}: {summary}."
@@ -141,6 +172,10 @@ def details(*, run: str, url: str | None, summary: str, tests: dict[str, Any], s
     text += listing("Left over after the sweep (a provider bug: deletion missed them)", sweep.get("left") or [])
     text += listing("Not swept: the sweep's time budget was spent (the next night's sweep picks them up)",
                     sweep.get("pending") or [])
+    leftovers = leftovers or {}
+    text += listing("Leftovers listing failures", leftovers.get("failed") or [])
+    text += listing("Left by this run's tests (their teardown missed them; the janitor or the next night's sweep "
+                    "removes them)", leftovers.get("left") or [])
     janitor = janitor or {}
     text += listing("Janitor failures", janitor.get("failed") or [])
     text += listing("Removed by the janitor (missed by the tests' teardown and the sweep)",
@@ -150,23 +185,26 @@ def details(*, run: str, url: str | None, summary: str, tests: dict[str, Any], s
     return text
 
 
-def unfinished(sweep: dict[str, Any], janitor: dict[str, Any] | None) -> bool:
-    """Whether the night's cleanup was cut short: sweep stacks pending, the
-    janitor not run or cut by the time budget."""
-    return bool(sweep.get("pending") or (janitor or {}).get("pending"))
+def unfinished(sweep: dict[str, Any], janitor: dict[str, Any] | None,
+               leftovers: dict[str, Any] | None = None) -> bool:
+    """Whether the night's cleanup is unfinished: sweep stacks pending,
+    objects the tests left for the next sweep, the janitor not run or cut by
+    the time budget."""
+    return bool(sweep.get("pending") or (leftovers or {}).get("left") or (janitor or {}).get("pending"))
 
 
 def publish(gh: GitHub, *, sha: str, run: str, url: str | None, tests: dict[str, Any], sweep: dict[str, Any],
             janitor: dict[str, Any] | None = None, prefix: str = "",
-            also: Iterable[tuple[GitHub, str]] = ()) -> dict[str, Any]:
+            also: Iterable[tuple[GitHub, str]] = (), leftovers: dict[str, Any] | None = None) -> dict[str, Any]:
     """Status ``gh.context`` on ``sha`` (description ``prefix`` + the summary),
     the streak issue in ``gh``'s repository, then the same status on each
     ``(repository, commit)`` of ``also`` (the other commits the night ran)."""
-    green, summary = verdict(tests, sweep, janitor)
+    green, summary = verdict(tests, sweep, janitor, leftovers)
     # not success while the cleanup is unfinished: a success skips the next nights (shared.schedule)
-    state = "failure" if not green else "pending" if unfinished(sweep, janitor) else "success"
+    state = "failure" if not green else "pending" if unfinished(sweep, janitor, leftovers) else "success"
     gh.status(sha, state, f"{prefix}{summary}", url)
-    body = details(run=run, url=url, summary=summary, tests=tests, sweep=sweep, janitor=janitor)
+    body = details(run=run, url=url, summary=summary, tests=tests, sweep=sweep, janitor=janitor,
+                   leftovers=leftovers)
     action, issue = streak(gh, green=green, body=body)
     for other, other_sha in also:
         other.status(other_sha, state, f"{prefix}{summary}", url, context=gh.context)

@@ -50,10 +50,11 @@ PREFIX = "bdzt"
 ROLE_PATH = "/buldoz-test/"
 INFRA = "buldoz-nightly"  # names of test-infra's own roles, policies, project, log group
 NIGHTLY_PROJECT = f"{INFRA}-aws"
-# The tests take ~25 min, the sweep ~3 min per stack a failed night leaves (one
+# The tests take ~29 min, the sweep ~3 min per stack a failed night leaves (one
 # rebuild each): 45 min was not enough on 12-16, the build timed out before
-# report.py. sweep.py spends what is left but a reserve for the report
-# (BULDOZ_NIGHTLY_TIMEOUT_MINUTES, main.py). Also the deploy's StartBuild
+# report.py. sweep.py runs before the tests, 10 min at most; janitor.py spends
+# what is left but a reserve for the report (BULDOZ_NIGHTLY_TIMEOUT_MINUTES,
+# main.py). Also the deploy's StartBuild
 # override (deploy.py start_nightly): every build so far ran with 45 although
 # the project said 60, then 90 (buldoz-aws docs/plan/m4-real-aws.md § third night).
 NIGHTLY_TIMEOUT_MINUTES = 90

@@ -20,8 +20,8 @@ Two layers:
 | `main.py`, `policies.py`, `buldoz.toml` | Buldoz stack `test-infra`: runner role (bounded by the ceiling) + policy, CodeBuild project `buldoz-nightly-aws` + log group, the nightly schedule `buldoz-nightly-deploy` + its role (the only one the ceiling lets start the deploy); the registry bundle is buldoz-aws's (`buldoz.toml`: `../../buldoz-aws`, a sibling checkout) | a merge to `main`; applied every night by the deploy job |
 | `deploy/buildspec.yml` | the deploy job: token → checkout → `deploy.py` (embedded in the template: a test keeps them equal) | with the template |
 | `deploy/deploy.py` | init the store (first run) → plan → refuse deletes/replaces → apply → GitHub status → start the nightly | a merge to `main` |
-| `nightly/buildspec.yml` | the nightly job: token → checkout → tests → sweep → janitor → report | a merge to `main` |
-| `nightly/sweep.py`, `nightly/report.py` | cleanup by ownership tags; status `nightly-aws` + one issue per failure streak | a merge to `main` |
+| `nightly/buildspec.yml` | the nightly job: token → checkout → sweep (earlier runs' leftovers) → tests → leftovers listing (this run's) → janitor → report | a merge to `main` |
+| `nightly/sweep.py`, `nightly/report.py` | cleanup by ownership tags (before the tests), listing of what the tests left (after them); status `nightly-aws` + one issue per failure streak | a merge to `main` |
 | `nightly/janitor.py`, `nightly/aws-nuke.toml` | the janitor: aws-nuke (pinned version + SHA-256) removes what the tests and the sweep left, but the allowlist (plan § Cleanup layers) | a merge to `main` |
 
 Every night: the schedule `buldoz-nightly-deploy` (02:30 Europe/Paris, set
@@ -268,11 +268,23 @@ night does.
 - An open issue in buldoz-aws **"Nightly real-AWS run failing"** (label `nightly-aws`) while
   deploys or nights are red: one per failure streak, a comment per red run,
   closed by the next green night.
-- The sweep stops starting stacks 15 minutes before the build's timeout and
-  the janitor 5 minutes before it, so the report always runs: stacks the
-  sweep had no time for show as "left to the next sweep (time budget)" in the
-  status and the issue, and the next night's sweep takes them.
-- The janitor (aws-nuke) runs after the sweep: its dry-run list and what it
+- The sweep runs before the tests, for 10 minutes at most (`sweep.py`
+  `BEFORE_TESTS_BUDGET`): it destroys what earlier runs left (the stores of
+  finished builds), while the build still has time; the tests take ~29 of
+  the 45 minutes the builds actually get, and after them it had none. Stacks
+  it had no time for show as "left to the next sweep (time budget)" in the
+  status and the issue (status `pending`), and the next night's sweep takes
+  them. What it destroyed is not reported (those runs reported it); what it
+  could not destroy ("left over") turns the night red.
+- After the tests, `sweep.py --leftovers` lists this run's markers (no
+  rebuild, no destroy: seconds): "tests left N object(s) … for the next
+  sweep" in the status (`pending`, not red) and the objects in the issue.
+  The janitor may remove them the same night; the next night's sweep
+  destroys the rest, and says then if it cannot.
+- The janitor stops 5 minutes before the build's timeout, so the report
+  always runs; with less than 2 minutes left it is skipped (status
+  `pending`), which happens when the sweep spent its 10 minutes.
+- The janitor (aws-nuke) runs after the tests: its dry-run list and what it
   removed are in the build log (`janitor dry run: …`, `janitor run: …`);
   the status says `janitor: N removed` and the issue lists them. Its failures
   (an object it could not delete, a refused dry run, a download whose
@@ -431,8 +443,8 @@ contents of a document given at create time, so these remain possible:
 - a key created with a key policy, a queue or topic created or changed with
   a policy attribute (`SetQueueAttributes`, `SetTopicAttributes`).
 
-Such an object lives until the sweep or the janitor of the same night removes
-it. Proposed (not done): an IAM Access Analyzer of the account
+Such an object lives until the janitor of the same night or the next night's
+sweep removes it. Proposed (not done): an IAM Access Analyzer of the account
 (`AWS::AccessAnalyzer::Analyzer`, `Type: ACCOUNT`, free, in the bootstrap),
 read by the nightly after the tests (`access-analyzer:ListFindings` in the
 runner policy): any `ACTIVE` finding on a resource of the test account turns

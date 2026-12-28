@@ -9,7 +9,7 @@ just deployed.
 
 | Path | What |
 |---|---|
-| [`shared/`](shared) | cloud-neutral package: GitHub App reporting (narrowed tokens, statuses, one issue per failure streak, redaction), junit/sweep/janitor → the night's verdict, skip-if-unchanged, the `bdz` deploy runner (plan → guard → apply), the `*-nuke` janitor wrapper, the owner sweep (per-run store ids, rebuild + destroy, time budget) behind an owner-listing interface |
+| [`shared/`](shared) | cloud-neutral package: GitHub App reporting (narrowed tokens, statuses, one issue per failure streak, redaction), junit/sweep/janitor → the night's verdict, skip-if-unchanged, the `bdz` deploy runner (plan → guard → apply), the `*-nuke` janitor wrapper, the owner sweep (per-run store ids, rebuild + destroy, time budget; the listing of a run's leftovers) behind an owner-listing interface |
 | [`aws/`](aws) | AWS (live): the CloudFormation bootstrap (`bootstrap.cfn.yaml`, by hand, rarely), the Buldoz stack `test-infra` the bootstrap's deploy job applies every night, the nightly CodeBuild run of buldoz-aws's suite, the aws-nuke janitor, the sweep through the tagging API. Owner's guide: [aws/README.md](aws/README.md); the move out of buldoz-aws: [aws/MIGRATION.md](aws/MIGRATION.md) |
 | [`gcp/`](gcp) | GCP: planned (a Cloud Build runner) |
 | [`azure/`](azure) | Azure: planned (a Container Apps job runner) |
